@@ -2,6 +2,7 @@ import { jsPDF } from 'jspdf';
 import html2canvas from 'html2canvas';
 
 let cachedColorCanvas = null;
+let cachedRawStylesCss = null;
 let cachedScrubbedStylesCss = null;
 const colorResultCache = new Map();
 
@@ -68,32 +69,37 @@ const replaceModernColorFunctions = (cssText) => {
 };
 
 /**
- * Read and cache all active stylesheet rules with modern colors converted to rgba(...)
+ * Collect all active stylesheet rules cleanly for inline embedding
  */
-const getScrubbedDocumentStyles = () => {
-  if (cachedScrubbedStylesCss !== null) return cachedScrubbedStylesCss;
-
+const getRawDocumentStyles = () => {
+  if (cachedRawStylesCss !== null) return cachedRawStylesCss;
   let combined = '';
   try {
     for (const sheet of Array.from(document.styleSheets)) {
       if (sheet.href) {
         try {
           const rules = Array.from(sheet.cssRules || []).map((r) => r.cssText).join('\n');
-          combined += replaceModernColorFunctions(rules) + '\n';
+          combined += rules + '\n';
         } catch {
-          // Cross-origin stylesheet cannot be read
+          // Cross-origin stylesheet
         }
       }
     }
   } catch {
     // ignore
   }
-  cachedScrubbedStylesCss = combined;
+  cachedRawStylesCss = combined;
   return combined;
 };
 
+const getScrubbedDocumentStyles = () => {
+  if (cachedScrubbedStylesCss !== null) return cachedScrubbedStylesCss;
+  cachedScrubbedStylesCss = replaceModernColorFunctions(getRawDocumentStyles());
+  return cachedScrubbedStylesCss;
+};
+
 /**
- * Wait for all images inside an element to finish loading (max 2s per batch)
+ * Wait for all images inside an element to finish loading (max 3.5s)
  */
 const waitForImages = async (element) => {
   const images = Array.from(element.querySelectorAll('img')).filter((img) => !img.complete);
@@ -102,7 +108,7 @@ const waitForImages = async (element) => {
     images.map(
       (img) =>
         new Promise((resolve) => {
-          const timer = setTimeout(resolve, 2000);
+          const timer = setTimeout(resolve, 3500);
           img.addEventListener('load', () => { clearTimeout(timer); resolve(); }, { once: true });
           img.addEventListener('error', () => { clearTimeout(timer); resolve(); }, { once: true });
         })
@@ -111,8 +117,7 @@ const waitForImages = async (element) => {
 };
 
 /**
- * Convert an already-loaded <img> into a PNG data URL so html2canvas renders instantaneously
- * with zero redundant network requests or CORS hangs.
+ * Convert an already-loaded <img> into a PNG data URL (or fetch fallback if needed)
  */
 const imageToDataUrl = (img) => {
   try {
@@ -130,25 +135,12 @@ const imageToDataUrl = (img) => {
 };
 
 /**
- * Clone a single card into an isolated host directly under document.body,
- * converting form controls into clean static text and inlining loaded images.
+ * Convert static clone inputs/images so clone matches final printed/preview state 1:1
  */
-const buildIsolatedCardClone = (cardElement) => {
-  const host = document.createElement('div');
-  host.id = 'hnp-pdf-capture-host';
-  host.style.position = 'fixed';
-  host.style.left = '-12000px';
-  host.style.top = '0';
-  host.style.width = '820px';
-  host.style.backgroundColor = '#ffffff';
-  host.style.zIndex = '-9999';
-  host.style.pointerEvents = 'none';
-
-  const clone = cardElement.cloneNode(true);
-
-  // Convert form controls (inputs/textareas/selects) into clean print-style text
-  const origInputs = cardElement.querySelectorAll('input, textarea, select');
-  const cloneInputs = clone.querySelectorAll('input, textarea, select');
+const sanitizeCloneDom = async (origEl, cloneEl) => {
+  // 1. Convert form controls (inputs/textareas/selects) into clean static text
+  const origInputs = origEl.querySelectorAll('input, textarea, select');
+  const cloneInputs = cloneEl.querySelectorAll('input, textarea, select');
   origInputs.forEach((origInput, idx) => {
     const cloneInput = cloneInputs[idx];
     if (!cloneInput) return;
@@ -183,54 +175,191 @@ const buildIsolatedCardClone = (cardElement) => {
     }
   });
 
-  // Remove .no-print elements
-  clone.querySelectorAll('.no-print').forEach((el) => el.remove());
+  // 2. Remove .no-print elements
+  cloneEl.querySelectorAll('.no-print').forEach((el) => el.remove());
 
-  // Inline loaded images as data URLs and hide unloaded/broken images so html2canvas never hangs
-  const origImgs = cardElement.querySelectorAll('img');
-  const cloneImgs = clone.querySelectorAll('img');
-  origImgs.forEach((origImg, idx) => {
-    const cloneImg = cloneImgs[idx];
-    if (!cloneImg) return;
-    if (!origImg.complete || origImg.naturalWidth === 0) {
-      cloneImg.style.display = 'none';
-      cloneImg.removeAttribute('src');
-      return;
-    }
-    const dataUrl = imageToDataUrl(origImg);
-    if (dataUrl) {
-      cloneImg.src = dataUrl;
-    } else {
-      cloneImg.style.display = 'none';
-      cloneImg.removeAttribute('src');
-    }
-  });
+  // 3. Inline loaded images as data URLs (waiting briefly if any photo is still decoding)
+  const origImgs = Array.from(origEl.querySelectorAll('img'));
+  const cloneImgs = Array.from(cloneEl.querySelectorAll('img'));
 
-  clone.style.opacity = '1';
-  host.appendChild(clone);
-  document.body.appendChild(host);
+  await Promise.all(
+    origImgs.map(async (origImg, idx) => {
+      const cloneImg = cloneImgs[idx];
+      if (!cloneImg) return;
 
-  return { host, clone };
+      // Ensure origImg is loaded if possible
+      if (!origImg.complete) {
+        await new Promise((res) => {
+          const t = setTimeout(res, 2500);
+          origImg.addEventListener('load', () => { clearTimeout(t); res(); }, { once: true });
+          origImg.addEventListener('error', () => { clearTimeout(t); res(); }, { once: true });
+        });
+      }
+
+      if (!origImg.complete || origImg.naturalWidth === 0) {
+        // Fallback: try loading via fetch + blob -> dataURL if cross-origin element lacked CORS
+        if (origImg.src && !origImg.src.startsWith('data:')) {
+          try {
+            const resp = await fetch(origImg.src, { mode: 'cors' });
+            const blob = await resp.blob();
+            const dataUrl = await new Promise((resolve) => {
+              const reader = new FileReader();
+              reader.onloadend = () => resolve(reader.result);
+              reader.onerror = () => resolve(null);
+              reader.readAsDataURL(blob);
+            });
+            if (dataUrl) {
+              cloneImg.src = dataUrl;
+              return;
+            }
+          } catch {
+            // ignore
+          }
+        }
+        cloneImg.style.display = 'none';
+        cloneImg.removeAttribute('src');
+        return;
+      }
+
+      const dataUrl = imageToDataUrl(origImg);
+      if (dataUrl) {
+        cloneImg.src = dataUrl;
+      } else {
+        cloneImg.style.display = 'none';
+        cloneImg.removeAttribute('src');
+      }
+    })
+  );
+
+  cloneEl.style.opacity = '1';
 };
 
 /**
- * Render a single DOM card element to a canvas cleanly and fast
+ * Primary Engine: Capture via native SVG <foreignObject> so the browser's own
+ * layout engine renders 100% pixel-identical to the Preview (exact fonts, baselines,
+ * SVG laurel border, gradients, and object-fit).
  */
-const renderCardToCanvas = async (cardElement, scale = 2) => {
-  await waitForImages(cardElement);
-  const { host, clone } = buildIsolatedCardClone(cardElement);
+const renderViaForeignObject = async (cardElement, cloneEl, scale = 2) => {
+  const rect = cardElement.getBoundingClientRect();
+  const width = Math.ceil(rect.width) || 748;
+  const height = Math.ceil(rect.height) || 1088;
+
+  // Measure actual computed root font-size and fonts
+  const rootStyle = window.getComputedStyle(cardElement);
+  const rawCss = getRawDocumentStyles();
+
+  // Strip external @import / url(...) font references that could taint foreignObject canvas
+  const safeCss = rawCss.replace(/url\((?!['"]?data:)[^)]+\)/gi, 'none');
+
+  // Clone wrapper with exact fixed pixel width & height matching Preview
+  const wrapper = document.createElement('div');
+  wrapper.setAttribute('xmlns', 'http://www.w3.org/1999/xhtml');
+  wrapper.style.width = `${width}px`;
+  wrapper.style.height = `${height}px`;
+  wrapper.style.margin = '0';
+  wrapper.style.padding = '0';
+  wrapper.style.backgroundColor = '#ffffff';
+  wrapper.style.fontFamily = rootStyle.fontFamily;
+  wrapper.style.boxSizing = 'border-box';
+
+  const clonedCopy = cloneEl.cloneNode(true);
+  clonedCopy.style.width = `${width}px`;
+  clonedCopy.style.height = `${height}px`;
+  clonedCopy.style.maxWidth = `${width}px`;
+  clonedCopy.style.maxHeight = `${height}px`;
+  clonedCopy.style.margin = '0';
+  wrapper.appendChild(clonedCopy);
+
+  const serializer = new XMLSerializer();
+  const xhtmlStr = serializer.serializeToString(wrapper);
+
+  // Build valid SVG document with embedded CSS & XHTML
+  const svgStr = `
+    <svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
+      <defs>
+        <style type="text/css"><![CDATA[
+          * { box-sizing: border-box; }
+          ${safeCss}
+        ]]></style>
+      </defs>
+      <foreignObject x="0" y="0" width="${width}" height="${height}">
+        ${xhtmlStr}
+      </foreignObject>
+    </svg>
+  `.trim();
+
+  const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgStr)}`;
+
+  const img = await new Promise((resolve, reject) => {
+    const image = new Image();
+    const timer = setTimeout(() => reject(new Error('SVG foreignObject load timeout')), 5000);
+    image.onload = () => {
+      clearTimeout(timer);
+      resolve(image);
+    };
+    image.onerror = () => {
+      clearTimeout(timer);
+      reject(new Error('SVG foreignObject render failed'));
+    };
+    image.src = svgDataUrl;
+  });
+
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(width * scale);
+  canvas.height = Math.round(height * scale);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Could not get 2D canvas context');
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.scale(scale, scale);
+  ctx.drawImage(img, 0, 0, width, height);
+
+  // Verify the canvas isn't blank (WebKit/Safari sometimes fails silently on foreignObject)
+  const sample = ctx.getImageData(Math.floor(canvas.width * 0.25), Math.floor(canvas.height * 0.08), 20, 20).data;
+  let hasNonWhitePixel = false;
+  for (let i = 0; i < sample.length; i += 4) {
+    if (sample[i] < 245 || sample[i + 1] < 245 || sample[i + 2] < 245) {
+      hasNonWhitePixel = true;
+      break;
+    }
+  }
+  if (!hasNonWhitePixel) {
+    throw new Error('SVG foreignObject produced blank canvas');
+  }
+
+  // Test toDataURL to verify canvas is untainted
+  canvas.toDataURL('image/jpeg', 0.92);
+  return canvas;
+};
+
+/**
+ * Fallback Engine: Isolated html2canvas rendering (for browsers where foreignObject is restricted)
+ */
+const renderViaHtml2Canvas = async (cloneEl, scale = 2) => {
+  const host = document.createElement('div');
+  host.id = 'hnp-pdf-capture-host';
+  host.style.position = 'fixed';
+  host.style.left = '-12000px';
+  host.style.top = '0';
+  host.style.width = '820px';
+  host.style.backgroundColor = '#ffffff';
+  host.style.zIndex = '-9999';
+  host.style.pointerEvents = 'none';
+
+  host.appendChild(cloneEl);
+  document.body.appendChild(host);
 
   try {
-    const canvas = await html2canvas(clone, {
+    await waitForImages(cloneEl);
+    return await html2canvas(cloneEl, {
       scale,
       useCORS: true,
       allowTaint: false,
       imageTimeout: 1500,
       logging: false,
       backgroundColor: '#ffffff',
-      ignoreElements: (el) => {
-        return el.parentElement === document.body && el !== host;
-      },
+      ignoreElements: (el) => el.parentElement === document.body && el !== host,
       onclone: (clonedDoc) => {
         const scrubbedCss = getScrubbedDocumentStyles();
         if (scrubbedCss) {
@@ -243,19 +372,41 @@ const renderCardToCanvas = async (cardElement, scale = 2) => {
           styleTag.textContent = scrubbedCss;
           clonedDoc.head.appendChild(styleTag);
         }
-
         clonedDoc.querySelectorAll('style').forEach((st) => {
           if (st.textContent && /(?:oklch|oklab|color-mix|lab|lch)\(/i.test(st.textContent)) {
             st.textContent = replaceModernColorFunctions(st.textContent);
           }
         });
+        const fixStyle = clonedDoc.createElement('style');
+        fixStyle.textContent = `
+          img { display: inline-block !important; vertical-align: baseline !important; }
+          img.mx-auto, .student-photo-img, .logo-img { display: block !important; }
+          .header-box { box-shadow: none !important; }
+          .outer-border { box-shadow: none !important; }
+        `;
+        clonedDoc.head.appendChild(fixStyle);
       }
     });
-    return canvas;
   } finally {
     if (document.body.contains(host)) {
       document.body.removeChild(host);
     }
+  }
+};
+
+/**
+ * Render a single DOM card element to a canvas matching the exact Preview appearance
+ */
+const renderCardToCanvas = async (cardElement, scale = 2) => {
+  await waitForImages(cardElement);
+  const clone = cardElement.cloneNode(true);
+  await sanitizeCloneDom(cardElement, clone);
+
+  try {
+    return await renderViaForeignObject(cardElement, clone, scale);
+  } catch (err) {
+    console.warn('ForeignObject snapshot fallback to html2canvas:', err?.message || err);
+    return await renderViaHtml2Canvas(clone, scale);
   }
 };
 
@@ -283,7 +434,7 @@ const addCanvasToPdf = (pdf, canvas, isFirstPage) => {
   const x = (pageWidth - targetWidth) / 2;
   const y = (pageHeight - targetHeight) / 2;
 
-  const imgData = canvas.toDataURL('image/jpeg', 0.92);
+  const imgData = canvas.toDataURL('image/jpeg', 0.94);
   pdf.addImage(imgData, 'JPEG', x, y, targetWidth, targetHeight, undefined, 'FAST');
 };
 
