@@ -5,6 +5,7 @@ import { motion } from 'framer-motion';
 import { User, Book, ClipboardList, LogOut, X, FileText, Download, Printer, Award } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { printElement } from '../../utils/printHelper';
+import { downloadSingleCardPdf } from '../../utils/admitCardPdf';
 import ReportCard, { getAllStudentReportCards, getDefaultReportCard } from '../../components/ReportCard';
 
 const StudentDashboard = () => {
@@ -58,6 +59,22 @@ const StudentDashboard = () => {
     }
   };
 
+  const handleDownloadAdmitCardPdf = async () => {
+    const cardEl = document.getElementById('printable-admit-card');
+    if (!cardEl) return;
+    const safeName = (profile?.name || 'Student').replace(/\s+/g, '_');
+    try {
+      await downloadSingleCardPdf({
+        cardElement: cardEl,
+        filename: `Admit_Card_${profile?.rollNumber || ''}_${safeName}.pdf`
+      });
+    } catch (err) {
+      console.error('Admit card PDF download error:', err);
+      alert('Could not download PDF directly. Trying print dialog...');
+      handlePrint();
+    }
+  };
+
   const handlePrintReportCard = async (targetRc) => {
     const cardEl = document.getElementById('student-view-report-card') || document.getElementById('printable-report-card');
     if (!cardEl) return;
@@ -66,6 +83,25 @@ const StudentDashboard = () => {
     const safeRoll = profile?.rollNumber || 'Roll';
     const safeExam = (currentRc?.examType || currentRc?.examName || 'Report_Card').replace(/\s+/g, '_');
     await printElement(cardEl, `Report_Card_${safeExam}_${safeRoll}_${safeName}`);
+  };
+
+  const handleDownloadReportCardPdf = async (targetRc) => {
+    const cardEl = document.getElementById('student-view-report-card') || document.getElementById('printable-report-card');
+    if (!cardEl) return;
+    const currentRc = targetRc || selectedReportCard;
+    const safeName = (profile?.name || 'Student').replace(/\s+/g, '_');
+    const safeRoll = profile?.rollNumber || 'Roll';
+    const safeExam = (currentRc?.examType || currentRc?.examName || 'Report_Card').replace(/\s+/g, '_');
+    try {
+      await downloadSingleCardPdf({
+        cardElement: cardEl,
+        filename: `Report_Card_${safeExam}_${safeRoll}_${safeName}.pdf`
+      });
+    } catch (err) {
+      console.error('Report card PDF download error:', err);
+      alert('Could not download PDF directly. Trying print dialog...');
+      handlePrintReportCard(targetRc);
+    }
   };
 
   const handleOpenReportCard = (rc) => {
@@ -77,7 +113,7 @@ const StudentDashboard = () => {
     setSelectedReportCard(rc);
     setReportCardModalOpen(true);
     setTimeout(() => {
-      handlePrintReportCard(rc);
+      handleDownloadReportCardPdf(rc);
     }, 600);
   };
 
@@ -184,8 +220,8 @@ const StudentDashboard = () => {
                         {examRoutine ? (
                           <div className="flex gap-3 mt-2">
                             <button onClick={(e) => { e.stopPropagation(); setAdmitCardModalOpen(true); }} className="text-blue-600 text-xs font-bold hover:underline">View Preview</button>
-                            <button onClick={(e) => { e.stopPropagation(); setAdmitCardModalOpen(true); setTimeout(handlePrint, 500); }} className="text-emerald-600 text-xs font-bold hover:underline flex items-center">
-                              <Printer className="w-3 h-3 mr-1" /> Print / Save as PDF
+                            <button onClick={(e) => { e.stopPropagation(); setAdmitCardModalOpen(true); setTimeout(handleDownloadAdmitCardPdf, 600); }} className="text-emerald-600 text-xs font-bold hover:underline flex items-center cursor-pointer">
+                              <Download className="w-3 h-3 mr-1" /> Download PDF
                             </button>
                           </div>
                         ) : (
@@ -277,9 +313,9 @@ const StudentDashboard = () => {
                                handlePrintSpecificReportCard(rc);
                              }}
                              className="inline-flex items-center px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
-                             title="Print / Save as PDF"
+                             title="Download PDF"
                            >
-                             <Printer className="w-3.5 h-3.5 mr-1" /> Save &amp; Print
+                             <Download className="w-3.5 h-3.5 mr-1" /> Download PDF
                            </button>
                          </div>
                        </div>
@@ -645,15 +681,23 @@ const StudentDashboard = () => {
               )}
             </div>
 
-            <div className="bg-gray-50 p-4 border-t border-gray-100 flex justify-end gap-3 no-print">
+            <div className="bg-gray-50 p-4 border-t border-gray-100 flex flex-wrap justify-end gap-3 no-print">
               <button onClick={() => setAdmitCardModalOpen(false)} className="px-6 py-2 rounded-lg border border-gray-300 font-medium hover:bg-gray-100 transition-colors">Close</button>
               {examRoutine && (
-                <button 
-                  onClick={handlePrint}
-                  className="bg-blue-600 text-white px-5 py-2 rounded-lg hover:bg-blue-700 font-medium flex items-center transition-colors shadow-sm cursor-pointer"
-                >
-                  <Printer className="w-4 h-4 mr-2" /> Print / Save as PDF
-                </button>
+                <>
+                  <button 
+                    onClick={handleDownloadAdmitCardPdf}
+                    className="bg-emerald-600 text-white px-5 py-2 rounded-lg hover:bg-emerald-700 font-bold flex items-center transition-colors shadow-sm cursor-pointer"
+                  >
+                    <Download className="w-4 h-4 mr-2" /> Download PDF
+                  </button>
+                  <button 
+                    onClick={handlePrint}
+                    className="bg-blue-600 text-white px-5 py-2 rounded-lg hover:bg-blue-700 font-medium flex items-center transition-colors shadow-sm cursor-pointer"
+                  >
+                    <Printer className="w-4 h-4 mr-2" /> Print
+                  </button>
+                </>
               )}
             </div>
           </div>
@@ -691,19 +735,27 @@ const StudentDashboard = () => {
               />
             </div>
 
-            <div className="bg-slate-50 px-6 py-4 border-t border-slate-200 flex justify-between items-center gap-3 no-print">
+            <div className="bg-slate-50 px-6 py-4 border-t border-slate-200 flex flex-wrap justify-between items-center gap-3 no-print">
               <button
                 onClick={() => setReportCardModalOpen(false)}
                 className="px-5 py-2.5 rounded-lg border border-slate-300 font-bold text-slate-700 hover:bg-slate-100 transition-colors text-sm cursor-pointer"
               >
                 Close
               </button>
-              <button 
-                onClick={() => handlePrintReportCard(selectedReportCard)}
-                className="bg-emerald-600 text-white px-6 py-2.5 rounded-lg hover:bg-emerald-700 font-bold flex items-center transition-colors shadow-md text-sm cursor-pointer"
-              >
-                <Printer className="w-4 h-4 mr-2" /> Save &amp; Print as PDF
-              </button>
+              <div className="flex items-center gap-2">
+                <button 
+                  onClick={() => handleDownloadReportCardPdf(selectedReportCard)}
+                  className="bg-emerald-600 text-white px-5 py-2.5 rounded-lg hover:bg-emerald-700 font-bold flex items-center transition-colors shadow-md text-sm cursor-pointer"
+                >
+                  <Download className="w-4 h-4 mr-2" /> Download PDF
+                </button>
+                <button 
+                  onClick={() => handlePrintReportCard(selectedReportCard)}
+                  className="bg-slate-800 text-white px-5 py-2.5 rounded-lg hover:bg-slate-900 font-bold flex items-center transition-colors shadow-sm text-sm cursor-pointer"
+                >
+                  <Printer className="w-4 h-4 mr-2" /> Print
+                </button>
+              </div>
             </div>
           </div>
         </div>

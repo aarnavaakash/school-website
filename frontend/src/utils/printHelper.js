@@ -1,8 +1,8 @@
 /**
- * High-reliability browser printing utility for Admit Cards
+ * High-reliability browser printing utility for Admit Cards & Report Cards
  * Opens an isolated iframe, clones styles and images, and invokes native print / save as PDF
  */
-export const printElement = (element, documentTitle = 'Admit_Card') => {
+export const printElement = (element, documentTitle = 'Document') => {
   return new Promise((resolve, reject) => {
     if (!element) {
       reject(new Error('Element to print is required'));
@@ -10,14 +10,16 @@ export const printElement = (element, documentTitle = 'Admit_Card') => {
     }
 
     try {
-      // 1. Create a hidden iframe
+      // 1. Create a minimally visible iframe (more reliable across desktop & mobile browsers than 0x0 offscreen)
       const iframe = document.createElement('iframe');
       iframe.style.position = 'fixed';
-      iframe.style.top = '-9999px';
-      iframe.style.left = '-9999px';
-      iframe.style.width = '0';
-      iframe.style.height = '0';
+      iframe.style.right = '0';
+      iframe.style.bottom = '0';
+      iframe.style.width = '1px';
+      iframe.style.height = '1px';
+      iframe.style.opacity = '0.01';
       iframe.style.border = 'none';
+      iframe.style.pointerEvents = 'none';
       document.body.appendChild(iframe);
 
       const doc = iframe.contentWindow?.document;
@@ -34,7 +36,7 @@ export const printElement = (element, documentTitle = 'Admit_Card') => {
         stylesHtml += el.outerHTML;
       });
 
-      // 3. Inject A4 page and print-specific layout rules
+      // 3. Inject A4 page and print-specific layout rules (height: auto & overflow: visible so batch multi-page never clips!)
       stylesHtml += `
         <style>
           @page {
@@ -51,8 +53,9 @@ export const printElement = (element, documentTitle = 'Admit_Card') => {
             padding: 0 !important;
             background: #ffffff !important;
             width: 210mm !important;
-            height: 297mm !important;
-            overflow: hidden !important;
+            min-height: 297mm !important;
+            height: auto !important;
+            overflow: visible !important;
             font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
           }
           .admit-card-page-wrapper {
@@ -241,8 +244,8 @@ export const printElement = (element, documentTitle = 'Admit_Card') => {
       } else if (element.querySelector && (element.querySelector('.admit-card-page-wrapper') || element.querySelector('.report-card-page-wrapper'))) {
         contentHtml = clone.innerHTML;
       } else {
-        const isReportCard = element.classList?.contains('report-card-element') || 
-                             element.id?.includes('report-card') || 
+        const isReportCard = element.classList?.contains('report-card-element') ||
+                             element.id?.includes('report-card') ||
                              clone.querySelector('.report-card-element') !== null;
         const wrapperClass = isReportCard ? 'report-card-page-wrapper' : 'admit-card-page-wrapper';
         contentHtml = `<div class="${wrapperClass}">${clone.outerHTML}</div>`;
@@ -265,7 +268,7 @@ export const printElement = (element, documentTitle = 'Admit_Card') => {
       `);
       doc.close();
 
-      // 5. Wait for all images to finish loading (logos, photos, signatures)
+      // 6. Wait for all images to finish loading
       const images = doc.querySelectorAll('img');
       const imagePromises = Array.from(images).map((img) => {
         if (img.complete) return Promise.resolve();
@@ -276,23 +279,28 @@ export const printElement = (element, documentTitle = 'Admit_Card') => {
       });
 
       Promise.all(imagePromises).then(() => {
-        // Small delay to allow fonts and CSS layout to compute
         setTimeout(() => {
-          try {
-            iframe.contentWindow.focus();
-            iframe.contentWindow.print();
-          } catch (e) {
-            console.error('Print call error:', e);
-          }
-
-          // Clean up iframe after print dialog completes
-          setTimeout(() => {
+          let cleaned = false;
+          const cleanup = () => {
+            if (cleaned) return;
+            cleaned = true;
             if (document.body.contains(iframe)) {
               document.body.removeChild(iframe);
             }
             resolve();
-          }, 1500);
-        }, 250);
+          };
+
+          try {
+            iframe.contentWindow?.addEventListener('afterprint', cleanup);
+            iframe.contentWindow?.focus();
+            iframe.contentWindow?.print();
+          } catch (e) {
+            console.error('Print call error:', e);
+          }
+
+          // Fallback cleanup if afterprint doesn't fire (e.g. mobile Safari)
+          setTimeout(cleanup, 10000);
+        }, 300);
       });
     } catch (err) {
       reject(err);

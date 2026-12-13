@@ -3,10 +3,12 @@ import { useNavigate } from 'react-router-dom';
 import axios from '../../api/axios';
 import { assetUrl } from '../../config/api';
 import { motion } from 'framer-motion';
-import { ArrowLeft, Award, Calendar, Mail, MapPin, Phone, Users, FileText, Image as ImageIcon, MessageSquare, Plus, Trash2, Edit2, Eye, X, BookOpen, Search, UserPlus, Printer, Save, Check } from 'lucide-react';
+import { ArrowLeft, Award, Calendar, Mail, MapPin, Phone, Users, FileText, Image as ImageIcon, MessageSquare, Plus, Trash2, Edit2, Eye, X, BookOpen, Search, UserPlus, Printer, Save, Check, Download } from 'lucide-react';
 import AdmitCard from '../../components/AdmitCard';
 import ReportCard, { getDefaultReportCard } from '../../components/ReportCard';
 import { printElement } from '../../utils/printHelper';
+import { downloadSingleCardPdf, downloadBatchCardsPdf } from '../../utils/admitCardPdf';
+import { CLASS_LIST, isClassMatch, normalizeClassName } from '../../utils/classHelper';
 
 const AdminDashboard = () => {
   const navigate = useNavigate();
@@ -58,6 +60,9 @@ const AdminDashboard = () => {
   const [previewReportCardData, setPreviewReportCardData] = useState(null);
   const [reportCardDraft, setReportCardDraft] = useState(null);
   const [isSavingReportCard, setIsSavingReportCard] = useState(false);
+  const [reportCardError, setReportCardError] = useState('');
+  const [pdfProgress, setPdfProgress] = useState(null);
+  const pdfAbortRef = useRef({ aborted: false });
   const batchReportCardRef = useRef(null);
 
   const fetchStudents = async () => {
@@ -140,45 +145,6 @@ const AdminDashboard = () => {
     window.print();
   };
 
-  const classGroups = {
-    'Play Group': ['play group', 'playgroup', 'play', 'pg', 'p.g.', 'p.g'],
-    'Nursery': ['nursery', 'nur', 'nursury'],
-    'LKG': ['lkg', 'l.k.g.'],
-    'UKG': ['ukg', 'u.k.g.'],
-    'Class I': ['1', 'i', 'class i', 'class 1', 'std 1', 'std i'],
-    'Class II': ['2', 'ii', 'class ii', 'class 2', 'std 2', 'std ii'],
-    'Class III': ['3', 'iii', 'class iii', 'class 3', 'std 3', 'std iii'],
-    'Class IV': ['4', 'iv', 'class iv', 'class 4', 'std 4', 'std iv'],
-    'Class V': ['5', 'v', 'class v', 'class 5', 'std 5', 'std v'],
-    'Class VI': ['6', 'vi', 'class vi', 'class 6', 'std 6', 'std vi'],
-    'Class VII': ['7', 'vii', 'class vii', 'class 7', 'std 7', 'std vii'],
-    'Class VIII': ['8', 'viii', 'class viii', 'class 8', 'std 8', 'std viii']
-  };
-
-  const isClassMatch = (itemClass, filter) => {
-    if (!filter || filter === 'All') return true;
-    if (!itemClass) return false;
-
-    const itemClean = String(itemClass).trim().toLowerCase();
-    const filterClean = String(filter).trim().toLowerCase();
-
-    if (itemClean === filterClean) return true;
-
-    for (const [key, aliases] of Object.entries(classGroups)) {
-      const keyClean = key.toLowerCase();
-      const allVariants = [keyClean, ...aliases.map(a => a.toLowerCase())];
-      
-      const filterMatches = allVariants.includes(filterClean);
-      const itemMatches = allVariants.includes(itemClean);
-
-      if (filterMatches && itemMatches) {
-        return true;
-      }
-    }
-
-    return itemClean.includes(filterClean) || filterClean.includes(itemClean);
-  };
-
   const getFilteredData = () => {
     if (activeTab !== 'students') return Array.isArray(data) ? data : [];
     return (data || []).filter(item => {
@@ -222,7 +188,7 @@ const AdminDashboard = () => {
     }
 
     const safeClass = admitCardFilterClass === 'All' ? 'All_Classes' : admitCardFilterClass.replace(/\s+/g, '_');
-    setActionMessage(`Opening Print / Save as PDF for ${studentsToPrint.length} students...`);
+    setActionMessage(`Opening Print dialog for ${studentsToPrint.length} students...`);
     
     try {
       await printElement(container, `HNP_Admit_Cards_${safeClass}`);
@@ -234,10 +200,52 @@ const AdminDashboard = () => {
     }
   };
 
+  const handleDownloadAllAdmitCardsPdf = async () => {
+    const studentsToPrint = getAdmitCardStudents();
+    if (studentsToPrint.length === 0) {
+      alert('No students found for this class filter.');
+      return;
+    }
+
+    const container = batchContainerRef.current;
+    if (!container) {
+      alert('PDF container not ready. Please try again.');
+      return;
+    }
+
+    const cardElements = Array.from(container.querySelectorAll('.admit-card-element'));
+    if (cardElements.length === 0) {
+      alert('No admit cards rendered to download.');
+      return;
+    }
+
+    const safeClass = admitCardFilterClass === 'All' ? 'All_Classes' : admitCardFilterClass.replace(/\s+/g, '_');
+    pdfAbortRef.current = { aborted: false };
+    setPdfProgress({ current: 0, total: cardElements.length, percent: 0, status: 'Preparing Admit Cards PDF...' });
+
+    try {
+      await downloadBatchCardsPdf({
+        cardElements,
+        filename: `HNP_Admit_Cards_${safeClass}.pdf`,
+        abortController: pdfAbortRef.current,
+        onProgress: (p) => setPdfProgress(p)
+      });
+      setActionMessage(`Downloaded Admit Cards PDF for ${cardElements.length} students!`);
+      setTimeout(() => setActionMessage(''), 4000);
+    } catch (err) {
+      console.error('Admit Card batch PDF error:', err);
+      if (err.message !== 'PDF download cancelled') {
+        alert('PDF download error: ' + (err.message || 'Could not generate PDF. Try Print instead.'));
+      }
+    } finally {
+      setPdfProgress(null);
+    }
+  };
+
   const handlePrintSingle = async (student) => {
     if (!student) return;
-    const cardEl = document.getElementById(`admit-card-staging-${student._id}`) ||
-                   document.getElementById('admit-card-preview-modal-card');
+    const cardEl = document.getElementById('admit-card-preview-modal-card') ||
+                   document.getElementById(`admit-card-staging-${student._id}`);
 
     if (!cardEl) {
       alert('Admit card element not found.');
@@ -258,7 +266,36 @@ const AdminDashboard = () => {
     }
   };
 
+  const handleDownloadSingleAdmitCardPdf = async (student) => {
+    if (!student) return;
+    const cardEl = document.getElementById('admit-card-preview-modal-card') ||
+                   document.getElementById(`admit-card-staging-${student._id}`);
+
+    if (!cardEl) {
+      alert('Admit card element not ready. Please try again.');
+      return;
+    }
+
+    const safeName = (student.name || 'Student').replace(/\s+/g, '_');
+    const safeRoll = student.rollNumber || 'Roll';
+    setActionMessage(`Downloading Admit Card PDF for ${student.name}...`);
+
+    try {
+      await downloadSingleCardPdf({
+        cardElement: cardEl,
+        filename: `Admit_Card_${safeRoll}_${safeName}.pdf`
+      });
+      setActionMessage(`Admit Card PDF downloaded for ${student.name}!`);
+      setTimeout(() => setActionMessage(''), 3000);
+    } catch (err) {
+      console.error('Single Admit Card PDF error:', err);
+      alert('Could not download PDF: ' + (err.message || 'Please try again.'));
+      setActionMessage('');
+    }
+  };
+
   const openReportCardEditor = (student, examName = reportCardSelectedExam) => {
+    setReportCardError('');
     setEditingReportCardStudent(student);
     setReportCardDraft(getDefaultReportCard(student, examName));
   };
@@ -269,6 +306,7 @@ const AdminDashboard = () => {
   };
 
   const closeReportCardEditor = () => {
+    setReportCardError('');
     setEditingReportCardStudent(null);
     setReportCardDraft(null);
   };
@@ -276,6 +314,7 @@ const AdminDashboard = () => {
   const saveReportCard = async () => {
     if (!editingReportCardStudent || !reportCardDraft) return;
     setIsSavingReportCard(true);
+    setReportCardError('');
     try {
       const res = await axios.put(`/students/${editingReportCardStudent._id}`, {
         reportCard: reportCardDraft
@@ -292,9 +331,10 @@ const AdminDashboard = () => {
       closeReportCardEditor();
     } catch (err) {
       console.error('Error saving report card:', err);
-      const errMsg = err?.response?.data?.error || err?.response?.data?.message || err?.message || 'Failed to save report card. Please try again.';
+      const errMsg = err?.response?.data?.message || err?.response?.data?.error || err?.message || 'Failed to save report card. Please try again.';
+      setReportCardError(errMsg);
       setActionMessage(`Failed to save: ${errMsg}`);
-      setTimeout(() => setActionMessage(''), 5000);
+      alert(`Report card save failed: ${errMsg}`);
     } finally {
       setIsSavingReportCard(false);
     }
@@ -325,7 +365,7 @@ const AdminDashboard = () => {
     const safeName = (student.name || 'Student').replace(/\s+/g, '_');
     const safeRoll = student.rollNumber || 'Roll';
     const safeExam = (examName || reportCardSelectedExam || 'Report_Card').replace(/\s+/g, '_');
-    setActionMessage(`Opening Print / Save as PDF for ${student.name} (${examName || reportCardSelectedExam})...`);
+    setActionMessage(`Opening Print for ${student.name} (${examName || reportCardSelectedExam})...`);
 
     try {
       await printElement(cardEl, `Report_Card_${safeExam}_${safeRoll}_${safeName}`);
@@ -333,6 +373,36 @@ const AdminDashboard = () => {
       console.error('Print error:', err);
       setActionMessage('Failed to open print dialog.');
     } finally {
+      setActionMessage('');
+    }
+  };
+
+  const handleDownloadSingleReportCardPdf = async (student, examName = reportCardSelectedExam) => {
+    if (!student) return;
+    const cardEl = document.getElementById('report-card-editor-card') ||
+                   document.getElementById('report-card-preview-modal-card') ||
+                   document.getElementById(`report-card-staging-${student._id}`);
+
+    if (!cardEl) {
+      alert('Report card element not ready. Please try again.');
+      return;
+    }
+
+    const safeName = (student.name || 'Student').replace(/\s+/g, '_');
+    const safeRoll = student.rollNumber || 'Roll';
+    const safeExam = (examName || reportCardSelectedExam || 'Report_Card').replace(/\s+/g, '_');
+    setActionMessage(`Downloading Report Card PDF for ${student.name}...`);
+
+    try {
+      await downloadSingleCardPdf({
+        cardElement: cardEl,
+        filename: `Report_Card_${safeExam}_${safeRoll}_${safeName}.pdf`
+      });
+      setActionMessage(`Report Card PDF downloaded for ${student.name}!`);
+      setTimeout(() => setActionMessage(''), 3000);
+    } catch (err) {
+      console.error('Single Report Card PDF error:', err);
+      alert('Could not download PDF: ' + (err.message || 'Please try again.'));
       setActionMessage('');
     }
   };
@@ -352,7 +422,7 @@ const AdminDashboard = () => {
 
     const safeClass = reportCardFilterClass === 'All' ? 'All_Classes' : reportCardFilterClass.replace(/\s+/g, '_');
     const safeExam = (reportCardSelectedExam || 'Examination').replace(/\s+/g, '_');
-    setActionMessage(`Opening Print / Save as PDF for ${studentsToPrint.length} ${reportCardSelectedExam} Report Cards...`);
+    setActionMessage(`Opening Print dialog for ${studentsToPrint.length} ${reportCardSelectedExam} Report Cards...`);
 
     try {
       await printElement(container, `HNP_${safeExam}_Report_Cards_${safeClass}`);
@@ -361,6 +431,49 @@ const AdminDashboard = () => {
       setActionMessage('Failed to open print dialog.');
     } finally {
       setActionMessage('');
+    }
+  };
+
+  const handleDownloadAllReportCardsPdf = async () => {
+    const studentsToPrint = getReportCardStudents();
+    if (studentsToPrint.length === 0) {
+      alert('No students found for this class filter.');
+      return;
+    }
+
+    const container = batchReportCardRef.current;
+    if (!container) {
+      alert('PDF container not ready. Please try again.');
+      return;
+    }
+
+    const cardElements = Array.from(container.querySelectorAll('.report-card-element'));
+    if (cardElements.length === 0) {
+      alert('No report cards rendered to download.');
+      return;
+    }
+
+    const safeClass = reportCardFilterClass === 'All' ? 'All_Classes' : reportCardFilterClass.replace(/\s+/g, '_');
+    const safeExam = (reportCardSelectedExam || 'Examination').replace(/\s+/g, '_');
+    pdfAbortRef.current = { aborted: false };
+    setPdfProgress({ current: 0, total: cardElements.length, percent: 0, status: `Preparing ${reportCardSelectedExam} PDF...` });
+
+    try {
+      await downloadBatchCardsPdf({
+        cardElements,
+        filename: `HNP_${safeExam}_Report_Cards_${safeClass}.pdf`,
+        abortController: pdfAbortRef.current,
+        onProgress: (p) => setPdfProgress(p)
+      });
+      setActionMessage(`Downloaded ${cardElements.length} Report Cards PDF!`);
+      setTimeout(() => setActionMessage(''), 4000);
+    } catch (err) {
+      console.error('Report Card batch PDF error:', err);
+      if (err.message !== 'PDF download cancelled') {
+        alert('PDF download error: ' + (err.message || 'Could not generate PDF. Try Print instead.'));
+      }
+    } finally {
+      setPdfProgress(null);
     }
   };
 
@@ -400,7 +513,11 @@ const AdminDashboard = () => {
   const handleEdit = (item) => {
     setIsEditing(true);
     setEditingId(item._id);
-    setNewItem(item);
+    setNewItem(
+      activeTab === 'students' && item.class
+        ? { ...item, class: normalizeClassName(item.class) }
+        : item
+    );
     setSelectedStudent(null);
     if (activeTab === 'students') setShowStudentForm(true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -911,7 +1028,7 @@ const AdminDashboard = () => {
                     value={newItem.class || ''}
                   >
                     <option value="">Select Class</option>
-                    {['Play Group', 'Nursery', 'LKG', 'UKG', 'Class I', 'Class II', 'Class III', 'Class IV', 'Class V', 'Class VI', 'Class VII', 'Class VIII'].map(cls => (
+                    {CLASS_LIST.map(cls => (
                       <option key={cls} value={cls}>{cls}</option>
                     ))}
                   </select>
@@ -966,7 +1083,7 @@ const AdminDashboard = () => {
                 value={newItem.class || ''}
               >
                 <option value="">Select Class</option>
-                {['Play Group', 'Nursery', 'LKG', 'UKG', 'Class I', 'Class II', 'Class III', 'Class IV', 'Class V', 'Class VI', 'Class VII', 'Class VIII'].map(cls => (
+                {CLASS_LIST.map(cls => (
                   <option key={cls} value={cls}>{cls}</option>
                 ))}
               </select>
@@ -1037,7 +1154,7 @@ const AdminDashboard = () => {
             <div className="flex flex-col gap-3">
               <div className="flex flex-wrap gap-1.5 items-center">
                 <span className="text-xs font-bold text-slate-600 mr-2">Filter Class:</span>
-                {['All', 'Play Group', 'Nursery', 'LKG', 'UKG', 'Class I', 'Class II', 'Class III', 'Class IV', 'Class V', 'Class VI', 'Class VII', 'Class VIII'].map((cls) => {
+                {['All', ...CLASS_LIST].map((cls) => {
                   const count = (data || []).filter(s => cls === 'All' ? true : isClassMatch(s.class, cls)).length;
                   return (
                     <button 
@@ -1195,20 +1312,28 @@ const AdminDashboard = () => {
                   </div>
                 </div>
 
-                {/* Main 1-Click Action Button: Print / Save All as PDF */}
-                <div className="flex flex-col gap-2 shrink-0">
+                {/* Main 1-Click Action Buttons: Download All PDF + Print All */}
+                <div className="flex flex-col sm:flex-row gap-2.5 shrink-0">
                   <button
-                    onClick={handlePrintAll}
-                    disabled={getAdmitCardStudents().length === 0}
-                    className="inline-flex items-center justify-center gap-3 px-8 py-4 rounded-xl bg-emerald-500 hover:bg-emerald-600 active:scale-98 transition-all text-white font-extrabold shadow-lg shadow-emerald-500/30 text-base disabled:opacity-50 disabled:cursor-not-allowed group cursor-pointer"
+                    onClick={handleDownloadAllAdmitCardsPdf}
+                    disabled={getAdmitCardStudents().length === 0 || !!pdfProgress}
+                    className="inline-flex items-center justify-center gap-3 px-6 py-4 rounded-xl bg-emerald-500 hover:bg-emerald-600 active:scale-98 transition-all text-white font-extrabold shadow-lg shadow-emerald-500/30 text-base disabled:opacity-50 disabled:cursor-not-allowed group cursor-pointer"
                   >
-                    <Printer className="w-6 h-6 group-hover:scale-110 transition-transform" />
+                    <Download className="w-6 h-6 group-hover:scale-110 transition-transform" />
                     <div className="text-left">
-                      <div className="leading-tight">Print / Save All as PDF</div>
+                      <div className="leading-tight">Download All PDF</div>
                       <div className="text-[11px] font-normal text-emerald-100">
                         1-Click Ready • {getAdmitCardStudents().length} Student Cards
                       </div>
                     </div>
+                  </button>
+                  <button
+                    onClick={handlePrintAll}
+                    disabled={getAdmitCardStudents().length === 0}
+                    className="inline-flex items-center justify-center gap-2 px-5 py-4 rounded-xl bg-white/15 hover:bg-white/25 border border-white/30 transition-all text-white font-bold text-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    <Printer className="w-5 h-5" />
+                    <span>Print All</span>
                   </button>
                 </div>
               </div>
@@ -1266,7 +1391,7 @@ const AdminDashboard = () => {
                   {/* Class Pills */}
                   <div className="flex flex-wrap gap-1.5 items-center pt-2 border-t border-slate-100">
                     <span className="text-xs font-bold text-slate-600 mr-2">Filter Class:</span>
-                    {['All', 'Play Group', 'Nursery', 'LKG', 'UKG', 'Class I', 'Class II', 'Class III', 'Class IV', 'Class V', 'Class VI', 'Class VII', 'Class VIII'].map((cls) => {
+                    {['All', ...CLASS_LIST].map((cls) => {
                       const count = (data || []).filter(s => cls === 'All' ? true : isClassMatch(s.class, cls)).length;
                       return (
                         <button
@@ -1292,13 +1417,22 @@ const AdminDashboard = () => {
                       <Users className="w-4 h-4 mr-2 text-blue-600" />
                       Eligible Students for Admit Cards ({getAdmitCardStudents().length})
                     </h3>
-                    <button
-                      onClick={handlePrintAll}
-                      disabled={getAdmitCardStudents().length === 0}
-                      className="inline-flex items-center text-xs font-bold text-blue-600 hover:text-blue-800 hover:underline cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                      <Printer className="w-3.5 h-3.5 mr-1" /> Print / Save All ({getAdmitCardStudents().length})
-                    </button>
+                    <div className="flex items-center gap-3">
+                      <button
+                        onClick={handleDownloadAllAdmitCardsPdf}
+                        disabled={getAdmitCardStudents().length === 0 || !!pdfProgress}
+                        className="inline-flex items-center text-xs font-bold text-emerald-700 hover:text-emerald-900 hover:underline cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        <Download className="w-3.5 h-3.5 mr-1" /> Download All PDF ({getAdmitCardStudents().length})
+                      </button>
+                      <button
+                        onClick={handlePrintAll}
+                        disabled={getAdmitCardStudents().length === 0}
+                        className="inline-flex items-center text-xs font-bold text-blue-600 hover:text-blue-800 hover:underline cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        <Printer className="w-3.5 h-3.5 mr-1" /> Print All
+                      </button>
+                    </div>
                   </div>
 
                   <div className="overflow-x-auto">
@@ -1360,11 +1494,18 @@ const AdminDashboard = () => {
                                   <Eye className="w-3.5 h-3.5 mr-1" /> Preview
                                 </button>
                                 <button
+                                  onClick={() => handleDownloadSingleAdmitCardPdf(student)}
+                                  className="text-emerald-700 hover:text-emerald-900 bg-emerald-50 hover:bg-emerald-100 px-3 py-1.5 rounded-lg text-xs font-bold mr-2 transition-colors inline-flex items-center cursor-pointer"
+                                  title="Download Admit Card PDF"
+                                >
+                                  <Download className="w-3.5 h-3.5 mr-1" /> PDF
+                                </button>
+                                <button
                                   onClick={() => handlePrintSingle(student)}
                                   className="text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors inline-flex items-center cursor-pointer"
-                                  title="Print / Save as PDF"
+                                  title="Print Admit Card"
                                 >
-                                  <Printer className="w-3.5 h-3.5 mr-1" /> Print / Save
+                                  <Printer className="w-3.5 h-3.5 mr-1" /> Print
                                 </button>
                               </td>
                             </tr>
@@ -1401,7 +1542,7 @@ const AdminDashboard = () => {
                         value={admitCardClass}
                         onChange={(e) => setAdmitCardClass(e.target.value)}
                       >
-                        {['Play Group', 'Nursery', 'LKG', 'UKG', 'Class I', 'Class II', 'Class III', 'Class IV', 'Class V', 'Class VI', 'Class VII', 'Class VIII'].map(cls => (
+                        {CLASS_LIST.map(cls => (
                           <option key={cls} value={cls}>{cls}</option>
                         ))}
                       </select>
@@ -1564,20 +1705,28 @@ const AdminDashboard = () => {
                   </div>
                 </div>
 
-                {/* Main 1-Click Action Button: Print / Save All Report Cards as PDF */}
-                <div className="flex flex-col gap-2 shrink-0">
+                {/* Main 1-Click Action Buttons: Download All Report Cards PDF + Print All */}
+                <div className="flex flex-col sm:flex-row gap-2.5 shrink-0">
                   <button
-                    onClick={handlePrintAllReportCards}
-                    disabled={getReportCardStudents().length === 0}
-                    className="inline-flex items-center justify-center gap-3 px-8 py-4 rounded-xl bg-amber-500 hover:bg-amber-600 active:scale-98 transition-all text-slate-950 font-black shadow-lg shadow-amber-500/30 text-base disabled:opacity-50 disabled:cursor-not-allowed group cursor-pointer"
+                    onClick={handleDownloadAllReportCardsPdf}
+                    disabled={getReportCardStudents().length === 0 || !!pdfProgress}
+                    className="inline-flex items-center justify-center gap-3 px-6 py-4 rounded-xl bg-amber-500 hover:bg-amber-600 active:scale-98 transition-all text-slate-950 font-black shadow-lg shadow-amber-500/30 text-base disabled:opacity-50 disabled:cursor-not-allowed group cursor-pointer"
                   >
-                    <Printer className="w-6 h-6 group-hover:scale-110 transition-transform" />
+                    <Download className="w-6 h-6 group-hover:scale-110 transition-transform" />
                     <div className="text-left">
-                      <div className="leading-tight">Print / Save All as PDF</div>
+                      <div className="leading-tight">Download All PDF</div>
                       <div className="text-[11px] font-semibold text-slate-900">
                         1-Click Ready • {getReportCardStudents().length} {reportCardSelectedExam} Cards
                       </div>
                     </div>
+                  </button>
+                  <button
+                    onClick={handlePrintAllReportCards}
+                    disabled={getReportCardStudents().length === 0}
+                    className="inline-flex items-center justify-center gap-2 px-5 py-4 rounded-xl bg-white/15 hover:bg-white/25 border border-white/30 transition-all text-white font-bold text-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    <Printer className="w-5 h-5" />
+                    <span>Print All</span>
                   </button>
                 </div>
               </div>
@@ -1638,7 +1787,7 @@ const AdminDashboard = () => {
               {/* Class Pills */}
               <div className="flex flex-wrap gap-1.5 items-center pt-2 border-t border-slate-100">
                 <span className="text-xs font-bold text-slate-600 mr-2">Filter Class:</span>
-                {['All', 'Play Group', 'Nursery', 'LKG', 'UKG', 'Class I', 'Class II', 'Class III', 'Class IV', 'Class V', 'Class VI', 'Class VII', 'Class VIII'].map((cls) => {
+                {['All', ...CLASS_LIST].map((cls) => {
                   const count = (data || []).filter(s => cls === 'All' ? true : isClassMatch(s.class, cls)).length;
                   return (
                     <button
@@ -1664,13 +1813,22 @@ const AdminDashboard = () => {
                   <Award className="w-4 h-4 mr-2 text-amber-600" />
                   Students Report Cards - {reportCardSelectedExam} ({getReportCardStudents().length})
                 </h3>
-                <button
-                  onClick={handlePrintAllReportCards}
-                  disabled={getReportCardStudents().length === 0}
-                  className="inline-flex items-center text-xs font-bold text-amber-700 hover:text-amber-900 hover:underline cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  <Printer className="w-3.5 h-3.5 mr-1" /> Print / Save All ({getReportCardStudents().length})
-                </button>
+                <div className="flex items-center gap-3">
+                  <button
+                    onClick={handleDownloadAllReportCardsPdf}
+                    disabled={getReportCardStudents().length === 0 || !!pdfProgress}
+                    className="inline-flex items-center text-xs font-bold text-amber-700 hover:text-amber-900 hover:underline cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <Download className="w-3.5 h-3.5 mr-1" /> Download All PDF ({getReportCardStudents().length})
+                  </button>
+                  <button
+                    onClick={handlePrintAllReportCards}
+                    disabled={getReportCardStudents().length === 0}
+                    className="inline-flex items-center text-xs font-bold text-blue-600 hover:text-blue-800 hover:underline cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <Printer className="w-3.5 h-3.5 mr-1" /> Print All
+                  </button>
+                </div>
               </div>
 
               <div className="overflow-x-auto">
@@ -1750,11 +1908,18 @@ const AdminDashboard = () => {
                               <Eye className="w-3.5 h-3.5 mr-1" /> Preview
                             </button>
                             <button
+                              onClick={() => handleDownloadSingleReportCardPdf(student, reportCardSelectedExam)}
+                              className="text-emerald-700 hover:text-emerald-900 bg-emerald-50 hover:bg-emerald-100 px-3 py-1.5 rounded-lg text-xs font-bold mr-2 transition-colors inline-flex items-center cursor-pointer"
+                              title="Download Report Card PDF"
+                            >
+                              <Download className="w-3.5 h-3.5 mr-1" /> PDF
+                            </button>
+                            <button
                               onClick={() => handlePrintSingleReportCard(student, reportCardSelectedExam)}
                               className="text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors inline-flex items-center cursor-pointer"
-                              title="Print / Save as PDF"
+                              title="Print Report Card"
                             >
-                              <Printer className="w-3.5 h-3.5 mr-1" /> Print / Save
+                              <Printer className="w-3.5 h-3.5 mr-1" /> Print
                             </button>
                           </td>
                         </tr>
@@ -1776,39 +1941,39 @@ const AdminDashboard = () => {
         )}
       </div>
 
-      {/* Off-screen Staging Container for Print / Save as PDF */}
-      <div
-        ref={batchContainerRef}
-        id="admit-cards-batch-container"
-        style={{
-          position: 'fixed',
-          left: '-9999px',
-          top: 0,
-          width: '800px',
-          height: 0,
-          overflow: 'hidden',
-          zIndex: -100,
-          pointerEvents: 'none',
-          opacity: 0
-        }}
-      >
-        {getAdmitCardStudents().map((student) => {
-          const routine = getStudentRoutine(student);
-          return (
-            <div 
-              key={student._id} 
-              className="admit-card-page-wrapper mb-8"
-              id={`admit-card-wrapper-${student._id}`}
-            >
-              <AdmitCard
-                id={`admit-card-staging-${student._id}`}
-                student={student}
-                examRoutine={routine}
-              />
-            </div>
-          );
-        })}
-      </div>
+      {/* Off-screen Staging Container for Print / PDF Download */}
+      {(activeTab === 'admitcard' || activeTab === 'students') && (
+        <div
+          ref={batchContainerRef}
+          id="admit-cards-batch-container"
+          style={{
+            position: 'fixed',
+            left: '-12000px',
+            top: 0,
+            width: '820px',
+            zIndex: -9999,
+            pointerEvents: 'none'
+          }}
+        >
+          {getAdmitCardStudents().map((student) => {
+            const routine = getStudentRoutine(student);
+            return (
+              <div 
+                key={student._id} 
+                className="admit-card-page-wrapper mb-8"
+                id={`admit-card-wrapper-${student._id}`}
+                data-student-name={student.name}
+              >
+                <AdmitCard
+                  id={`admit-card-staging-${student._id}`}
+                  student={student}
+                  examRoutine={routine}
+                />
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* Single Admit Card Preview Modal */}
       {previewAdmitCardStudent && (
@@ -1841,59 +2006,67 @@ const AdminDashboard = () => {
               </div>
             </div>
 
-            {/* Modal Footer: Print / Save as PDF */}
-            <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex justify-between items-center gap-3">
+            {/* Modal Footer: Download PDF / Print */}
+            <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex flex-wrap justify-between items-center gap-3">
               <button
                 onClick={() => setPreviewAdmitCardStudent(null)}
                 className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 font-bold hover:bg-slate-100 transition-colors text-sm cursor-pointer"
               >
                 Close
               </button>
-              <button
-                onClick={() => handlePrintSingle(previewAdmitCardStudent)}
-                className="inline-flex items-center px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-md transition-colors cursor-pointer"
-              >
-                <Printer className="w-4 h-4 mr-2" /> Print / Save as PDF
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => handleDownloadSingleAdmitCardPdf(previewAdmitCardStudent)}
+                  className="inline-flex items-center px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-md transition-colors cursor-pointer"
+                >
+                  <Download className="w-4 h-4 mr-2" /> Download PDF
+                </button>
+                <button
+                  onClick={() => handlePrintSingle(previewAdmitCardStudent)}
+                  className="inline-flex items-center px-4 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white font-bold text-sm shadow-sm transition-colors cursor-pointer"
+                >
+                  <Printer className="w-4 h-4 mr-2" /> Print
+                </button>
+              </div>
             </div>
           </div>
         </div>
       )}
 
-      {/* Off-screen Staging Container for Batch Report Cards Print */}
-      <div
-        ref={batchReportCardRef}
-        id="report-cards-batch-container"
-        style={{
-          position: 'fixed',
-          left: '-9999px',
-          top: 0,
-          width: '800px',
-          height: 0,
-          overflow: 'hidden',
-          zIndex: -100,
-          pointerEvents: 'none',
-          opacity: 0
-        }}
-      >
-        {getReportCardStudents().map((student) => {
-          const examRc = getDefaultReportCard(student, reportCardSelectedExam);
-          return (
-            <div 
-              key={`${student._id}-${reportCardSelectedExam}`} 
-              className="report-card-page-wrapper mb-8"
-              id={`report-card-wrapper-${student._id}`}
-            >
-              <ReportCard
-                id={`report-card-staging-${student._id}`}
-                student={student}
-                reportCardData={examRc}
-                isEditable={false}
-              />
-            </div>
-          );
-        })}
-      </div>
+      {/* Off-screen Staging Container for Batch Report Cards Print / PDF Download */}
+      {(activeTab === 'reportcards' || activeTab === 'students') && (
+        <div
+          ref={batchReportCardRef}
+          id="report-cards-batch-container"
+          style={{
+            position: 'fixed',
+            left: '-12000px',
+            top: 0,
+            width: '820px',
+            zIndex: -9999,
+            pointerEvents: 'none'
+          }}
+        >
+          {getReportCardStudents().map((student) => {
+            const examRc = getDefaultReportCard(student, reportCardSelectedExam);
+            return (
+              <div 
+                key={`${student._id}-${reportCardSelectedExam}`} 
+                className="report-card-page-wrapper mb-8"
+                id={`report-card-wrapper-${student._id}`}
+                data-student-name={student.name}
+              >
+                <ReportCard
+                  id={`report-card-staging-${student._id}`}
+                  student={student}
+                  reportCardData={examRc}
+                  isEditable={false}
+                />
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* Report Card Live Interactive Editor Modal */}
       {editingReportCardStudent && reportCardDraft && (
@@ -1952,6 +2125,14 @@ const AdminDashboard = () => {
               </span>
             </div>
 
+            {/* Inline Error Banner inside Modal if save failed */}
+            {reportCardError && (
+              <div className="bg-red-50 border-b border-red-200 px-6 py-2.5 text-xs font-bold text-red-700 flex items-center justify-between">
+                <span>Save Error: {reportCardError}</span>
+                <button onClick={() => setReportCardError('')} className="text-red-500 hover:text-red-800 ml-4">Dismiss</button>
+              </div>
+            )}
+
             {/* Modal Body: Interactive ReportCard Component */}
             <div className="p-4 sm:p-6 overflow-y-auto flex-1 bg-slate-100 flex justify-center">
               <ReportCard
@@ -1972,13 +2153,20 @@ const AdminDashboard = () => {
               >
                 Cancel
               </button>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+                <button
+                  type="button"
+                  onClick={() => handleDownloadSingleReportCardPdf(editingReportCardStudent, reportCardDraft.examType || reportCardDraft.examTitle || reportCardSelectedExam)}
+                  className="inline-flex items-center px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm shadow-sm transition-colors cursor-pointer"
+                >
+                  <Download className="w-4 h-4 mr-2" /> Download PDF
+                </button>
                 <button
                   type="button"
                   onClick={() => handlePrintSingleReportCard(editingReportCardStudent, reportCardDraft.examType || reportCardDraft.examTitle || reportCardSelectedExam)}
                   className="inline-flex items-center px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-900 text-white font-bold text-sm shadow-sm transition-colors cursor-pointer"
                 >
-                  <Printer className="w-4 h-4 mr-2" /> Print / Save as PDF
+                  <Printer className="w-4 h-4 mr-2" /> Print
                 </button>
                 <button
                   type="button"
@@ -2037,7 +2225,7 @@ const AdminDashboard = () => {
             </div>
 
             {/* Footer */}
-            <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex justify-between items-center gap-3">
+            <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex flex-wrap justify-between items-center gap-3">
               <button
                 onClick={() => {
                   setPreviewReportCardStudent(null);
@@ -2047,7 +2235,7 @@ const AdminDashboard = () => {
               >
                 Close
               </button>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   onClick={() => {
                     const st = previewReportCardStudent;
@@ -2061,12 +2249,50 @@ const AdminDashboard = () => {
                   <Edit2 className="w-4 h-4 mr-2" /> Edit Report Card
                 </button>
                 <button
-                  onClick={() => handlePrintSingleReportCard(previewReportCardStudent, previewReportCardData?.examType || reportCardSelectedExam)}
+                  onClick={() => handleDownloadSingleReportCardPdf(previewReportCardStudent, previewReportCardData?.examType || reportCardSelectedExam)}
                   className="inline-flex items-center px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-md transition-colors cursor-pointer"
                 >
-                  <Printer className="w-4 h-4 mr-2" /> Print / Save as PDF
+                  <Download className="w-4 h-4 mr-2" /> Download PDF
+                </button>
+                <button
+                  onClick={() => handlePrintSingleReportCard(previewReportCardStudent, previewReportCardData?.examType || reportCardSelectedExam)}
+                  className="inline-flex items-center px-4 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white font-bold text-sm shadow-sm transition-colors cursor-pointer"
+                >
+                  <Printer className="w-4 h-4 mr-2" /> Print
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Batch PDF Generation Progress Modal */}
+      {pdfProgress && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[60] p-4">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 border border-slate-200">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
+                <Download className="w-5 h-5 text-emerald-600 animate-bounce" />
+                Generating Combined PDF...
+              </h3>
+              <span className="text-sm font-black text-blue-600">{pdfProgress.percent}%</span>
+            </div>
+            <p className="text-xs text-slate-600 mb-3 truncate">{pdfProgress.status}</p>
+            <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden border border-slate-200 mb-4">
+              <div
+                className="h-full bg-gradient-to-r from-blue-600 to-emerald-500 transition-all duration-200"
+                style={{ width: `${pdfProgress.percent}%` }}
+              />
+            </div>
+            <div className="flex justify-between items-center text-xs text-slate-500">
+              <span>Page {pdfProgress.current} of {pdfProgress.total}</span>
+              <button
+                type="button"
+                onClick={() => { pdfAbortRef.current.aborted = true; }}
+                className="px-3 py-1.5 rounded-lg border border-red-200 text-red-600 font-bold hover:bg-red-50 cursor-pointer"
+              >
+                Cancel
+              </button>
             </div>
           </div>
         </div>

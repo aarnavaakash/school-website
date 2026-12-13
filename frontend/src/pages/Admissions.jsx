@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import axios from '../api/axios';
 import { motion } from 'framer-motion';
+import { CLASS_LIST } from '../utils/classHelper';
 
 const Admissions = () => {
   const [formData, setFormData] = useState({
@@ -122,7 +123,7 @@ const Admissions = () => {
                     onChange={e => setFormData({...formData, classApplying: e.target.value})}
                   >
                     <option value="">Select Class</option>
-                    {['Play Group', 'Nursery', 'LKG', 'UKG', 'Class I', 'Class II', 'Class III', 'Class IV', 'Class V', 'Class VI', 'Class VII', 'Class VIII'].map(cls => (
+                    {CLASS_LIST.map(cls => (
                       <option key={cls} value={cls}>{cls}</option>
                     ))}
                   </select>
