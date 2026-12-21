@@ -3,9 +3,10 @@ import { useNavigate } from 'react-router-dom';
 import axios from '../../api/axios';
 import { assetUrl } from '../../config/api';
 import { motion } from 'framer-motion';
-import { ArrowLeft, Award, Calendar, Mail, MapPin, Phone, Users, FileText, Image as ImageIcon, MessageSquare, Plus, Trash2, Edit2, Eye, X, BookOpen, Search, UserPlus, Printer, Save, Check, Download } from 'lucide-react';
+import { ArrowLeft, Award, Calendar, Mail, MapPin, Phone, Users, FileText, Image as ImageIcon, MessageSquare, Plus, Trash2, Edit2, Eye, X, BookOpen, Search, UserPlus, Printer, Save, Check, Download, Receipt } from 'lucide-react';
 import AdmitCard from '../../components/AdmitCard';
 import ReportCard, { getDefaultReportCard } from '../../components/ReportCard';
+import FeeReceipt, { getDefaultFeeReceipt } from '../../components/FeeReceipt';
 import { printElement } from '../../utils/printHelper';
 import { downloadSingleCardPdf, downloadBatchCardsPdf } from '../../utils/admitCardPdf';
 import { CLASS_LIST, isClassMatch, normalizeClassName } from '../../utils/classHelper';
@@ -64,6 +65,18 @@ const AdminDashboard = () => {
   const [pdfProgress, setPdfProgress] = useState(null);
   const pdfAbortRef = useRef({ aborted: false });
   const batchReportCardRef = useRef(null);
+
+  // Fee Receipt State
+  const [feeReceiptFilterClass, setFeeReceiptFilterClass] = useState('All');
+  const [feeReceiptSearch, setFeeReceiptSearch] = useState('');
+  const [editingFeeReceiptStudent, setEditingFeeReceiptStudent] = useState(null);
+  const [feeReceiptDraft, setFeeReceiptDraft] = useState(null);
+  const [previewFeeReceiptStudent, setPreviewFeeReceiptStudent] = useState(null);
+  const [previewFeeReceiptData, setPreviewFeeReceiptData] = useState(null);
+  const [isSavingFeeReceipt, setIsSavingFeeReceipt] = useState(false);
+  const [feeReceiptError, setFeeReceiptError] = useState('');
+  const [feeReceiptShowSig, setFeeReceiptShowSig] = useState(false);
+  const batchFeeReceiptRef = useRef(null);
 
   const fetchStudents = async () => {
     setLoading(true);
@@ -477,10 +490,179 @@ const AdminDashboard = () => {
     }
   };
 
+  const openFeeReceiptEditor = (student, existingReceipt = null) => {
+    setFeeReceiptError('');
+    setEditingFeeReceiptStudent(student);
+    const defaultNo = existingReceipt?.receiptNo || student?.feeReceipt?.receiptNo || '';
+    setFeeReceiptDraft(getDefaultFeeReceipt(student, existingReceipt, defaultNo));
+  };
+
+  const openFeeReceiptPreview = (student, existingReceipt = null) => {
+    setPreviewFeeReceiptStudent(student);
+    setPreviewFeeReceiptData(getDefaultFeeReceipt(student, existingReceipt));
+  };
+
+  const closeFeeReceiptEditor = () => {
+    setFeeReceiptError('');
+    setEditingFeeReceiptStudent(null);
+    setFeeReceiptDraft(null);
+  };
+
+  const saveFeeReceipt = async () => {
+    if (!editingFeeReceiptStudent || !feeReceiptDraft) return;
+    setIsSavingFeeReceipt(true);
+    setFeeReceiptError('');
+    try {
+      const res = await axios.put(`/students/${editingFeeReceiptStudent._id}`, {
+        feeReceipt: feeReceiptDraft
+      });
+      const updatedStudent = res.data;
+      setData(prev => (prev || []).map(s => s._id === updatedStudent._id ? updatedStudent : s));
+      if (selectedStudent && selectedStudent._id === updatedStudent._id) {
+        setSelectedStudent(updatedStudent);
+      }
+      setEditingFeeReceiptStudent(updatedStudent);
+      fetchData('students');
+      setActionMessage(`Fee receipt saved successfully for ${updatedStudent.name}!`);
+      setTimeout(() => setActionMessage(''), 4000);
+      closeFeeReceiptEditor();
+    } catch (err) {
+      console.error('Error saving fee receipt:', err);
+      const errMsg = err?.response?.data?.message || err?.response?.data?.error || err?.message || 'Failed to save fee receipt.';
+      setFeeReceiptError(errMsg);
+      alert(`Fee receipt save failed: ${errMsg}`);
+    } finally {
+      setIsSavingFeeReceipt(false);
+    }
+  };
+
+  const getFeeReceiptStudents = () => {
+    return (data || []).filter((student) => {
+      const classMatch = feeReceiptFilterClass === 'All' ? true : isClassMatch(student.class, feeReceiptFilterClass);
+      const searchMatch = feeReceiptSearch
+        ? (student.name || '').toLowerCase().includes(feeReceiptSearch.toLowerCase()) ||
+          (student.rollNumber || '').toLowerCase().includes(feeReceiptSearch.toLowerCase())
+        : true;
+      return classMatch && searchMatch;
+    });
+  };
+
+  const handlePrintSingleFeeReceipt = async (student) => {
+    if (!student) return;
+    const cardEl = document.getElementById('fee-receipt-editor-card') ||
+                   document.getElementById('fee-receipt-preview-modal-card') ||
+                   document.getElementById(`fee-receipt-staging-${student._id}`);
+    if (!cardEl) {
+      alert('Fee receipt element not found.');
+      return;
+    }
+    const safeName = (student.name || 'Student').replace(/\s+/g, '_');
+    const safeRoll = student.rollNumber || 'Roll';
+    setActionMessage(`Opening A5 Print for ${student.name}...`);
+    try {
+      await printElement(cardEl, `Fee_Receipt_${safeRoll}_${safeName}`);
+    } catch (err) {
+      console.error('Fee receipt print error:', err);
+      setActionMessage('Failed to open print dialog.');
+    } finally {
+      setActionMessage('');
+    }
+  };
+
+  const handleDownloadSingleFeeReceiptPdf = async (student) => {
+    if (!student) return;
+    const cardEl = document.getElementById('fee-receipt-editor-card') ||
+                   document.getElementById('fee-receipt-preview-modal-card') ||
+                   document.getElementById(`fee-receipt-staging-${student._id}`);
+    if (!cardEl) {
+      alert('Fee receipt element not ready. Please try again.');
+      return;
+    }
+    const safeName = (student.name || 'Student').replace(/\s+/g, '_');
+    const safeRoll = student.rollNumber || 'Roll';
+    setActionMessage(`Downloading A5 Fee Receipt PDF for ${student.name}...`);
+    try {
+      await downloadSingleCardPdf({
+        cardElement: cardEl,
+        filename: `Fee_Receipt_${safeRoll}_${safeName}.pdf`,
+        format: 'a5'
+      });
+      setActionMessage(`Fee Receipt PDF downloaded for ${student.name}!`);
+      setTimeout(() => setActionMessage(''), 3000);
+    } catch (err) {
+      console.error('Single Fee Receipt PDF error:', err);
+      alert('Could not download PDF: ' + (err.message || 'Please try again.'));
+      setActionMessage('');
+    }
+  };
+
+  const handlePrintAllFeeReceipts = async () => {
+    const studentsToPrint = getFeeReceiptStudents();
+    if (studentsToPrint.length === 0) {
+      alert('No students found for this class filter.');
+      return;
+    }
+    const container = batchFeeReceiptRef.current;
+    if (!container) {
+      alert('Print container not ready. Please try again.');
+      return;
+    }
+    const safeClass = feeReceiptFilterClass === 'All' ? 'All_Classes' : feeReceiptFilterClass.replace(/\s+/g, '_');
+    setActionMessage(`Opening A5 Print dialog for ${studentsToPrint.length} Fee Receipts...`);
+    try {
+      await printElement(container, `HNP_Fee_Receipts_${safeClass}`);
+    } catch (err) {
+      console.error('Batch fee receipt print error:', err);
+      setActionMessage('Failed to open print dialog.');
+    } finally {
+      setActionMessage('');
+    }
+  };
+
+  const handleDownloadAllFeeReceiptsPdf = async () => {
+    const studentsToPrint = getFeeReceiptStudents();
+    if (studentsToPrint.length === 0) {
+      alert('No students found for this class filter.');
+      return;
+    }
+    const container = batchFeeReceiptRef.current;
+    if (!container) {
+      alert('PDF container not ready. Please try again.');
+      return;
+    }
+    const cardElements = Array.from(container.querySelectorAll('.fee-receipt-element'));
+    if (cardElements.length === 0) {
+      alert('No fee receipts rendered to download.');
+      return;
+    }
+    const safeClass = feeReceiptFilterClass === 'All' ? 'All_Classes' : feeReceiptFilterClass.replace(/\s+/g, '_');
+    pdfAbortRef.current = { aborted: false };
+    setPdfProgress({ current: 0, total: cardElements.length, percent: 0, status: 'Preparing Fee Receipts A5 PDF...' });
+    try {
+      await downloadBatchCardsPdf({
+        cardElements,
+        filename: `HNP_Fee_Receipts_${safeClass}.pdf`,
+        format: 'a5',
+        abortController: pdfAbortRef.current,
+        onProgress: (p) => setPdfProgress(p)
+      });
+      setActionMessage(`Downloaded ${cardElements.length} Fee Receipts PDF!`);
+      setTimeout(() => setActionMessage(''), 4000);
+    } catch (err) {
+      console.error('Fee Receipt batch PDF error:', err);
+      if (err.message !== 'PDF download cancelled') {
+        alert('PDF download error: ' + (err.message || 'Could not generate PDF.'));
+      }
+    } finally {
+      setPdfProgress(null);
+    }
+  };
+
   const fetchData = async (endpoint) => {
     if (endpoint === 'students') return fetchStudents();
     if (endpoint === 'admitcard') return fetchStudents(); // Need student list for admit cards
     if (endpoint === 'reportcards') return fetchStudents(); // Need student list for report cards
+    if (endpoint === 'feereceipts') return fetchStudents(); // Need student list for fee receipts
     setLoading(true);
     try {
       const res = await axios.get(`/${endpoint}`);
@@ -773,6 +955,7 @@ const AdminDashboard = () => {
             { id: 'contacts', icon: MessageSquare, label: 'Messages' },
             { id: 'admitcard', icon: Printer, label: 'Admit Card' },
             { id: 'reportcards', icon: Award, label: 'Report Cards' },
+            { id: 'feereceipts', icon: Receipt, label: 'Fee Receipts' },
           ].map(tab => (
             <button
               key={tab.id}
@@ -1175,7 +1358,7 @@ const AdminDashboard = () => {
           </div>
         )}
 
-        {!selectedStudent && !['admitcard', 'reportcards'].includes(activeTab) && <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+        {!selectedStudent && !['admitcard', 'reportcards', 'feereceipts'].includes(activeTab) && <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
           {loading ? (
             <div className="p-8 text-center text-slate-500">Loading...</div>
           ) : (
@@ -1238,6 +1421,15 @@ const AdminDashboard = () => {
                           title="Edit / View Report Card"
                         >
                           <Award className="w-5 h-5 inline" />
+                        </button>
+                      )}
+                      {activeTab === 'students' && (
+                        <button 
+                          onClick={() => openFeeReceiptEditor(item)} 
+                          className="text-teal-600 hover:text-teal-900 p-2 mr-2" 
+                          title="Fee Receipt (Auto-Fetch & Editable)"
+                        >
+                          <Receipt className="w-5 h-5 inline" />
                         </button>
                       )}
                       {['notices', 'teachers', 'gallery', 'students'].includes(activeTab) && (
@@ -1939,6 +2131,252 @@ const AdminDashboard = () => {
             </div>
           </div>
         )}
+
+        {/* Fee Receipts Tab */}
+        {!selectedStudent && activeTab === 'feereceipts' && (
+          <div className="space-y-6">
+            {/* Hero Card */}
+            <div className="bg-gradient-to-r from-slate-900 via-teal-950 to-emerald-950 text-white rounded-2xl p-6 sm:p-8 shadow-xl relative overflow-hidden border border-teal-500/30">
+              <div className="relative z-10 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6">
+                <div className="max-w-2xl">
+                  <div className="inline-flex items-center gap-2 bg-teal-500/20 text-teal-200 border border-teal-400/30 px-3 py-1 rounded-full text-xs font-bold tracking-wide uppercase mb-3">
+                    <Receipt className="w-3.5 h-3.5" /> Official Fee Counter • A5 Receipt Size
+                  </div>
+                  <h2 className="text-2xl sm:text-3xl font-black tracking-tight text-white">
+                    Student Fee Receipts Management
+                  </h2>
+                  <p className="mt-2 text-sm sm:text-base text-slate-300 leading-relaxed">
+                    Every student&apos;s Name, Admission No., Class, Roll No., and Mobile No. automatically fetch onto the official H.N.P. Fee Receipt format. Edit charges, save records, and print or download in exact A5 receipt pad size (148mm × 210mm).
+                  </p>
+
+                  <div className="flex flex-wrap gap-4 mt-4 pt-4 border-t border-white/10 text-xs sm:text-sm">
+                    <div className="flex items-center gap-2">
+                      <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
+                      <span className="text-slate-300">Total Students:</span>
+                      <span className="font-bold text-white">{data.length || 0}</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="w-2 h-2 rounded-full bg-teal-400"></span>
+                      <span className="text-slate-300">Selected Class:</span>
+                      <span className="font-bold text-white">{feeReceiptFilterClass === 'All' ? 'All Classes' : feeReceiptFilterClass}</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="w-2 h-2 rounded-full bg-amber-400"></span>
+                      <span className="text-slate-300">Receipts Ready:</span>
+                      <span className="font-bold text-emerald-300">{getFeeReceiptStudents().length} Receipts (A5)</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2.5 shrink-0">
+                  <button
+                    onClick={handleDownloadAllFeeReceiptsPdf}
+                    disabled={getFeeReceiptStudents().length === 0 || !!pdfProgress}
+                    className="inline-flex items-center justify-center gap-3 px-6 py-4 rounded-xl bg-teal-500 hover:bg-teal-600 active:scale-98 transition-all text-slate-950 font-black shadow-lg shadow-teal-500/30 text-base disabled:opacity-50 disabled:cursor-not-allowed group cursor-pointer"
+                  >
+                    <Download className="w-6 h-6 group-hover:scale-110 transition-transform" />
+                    <div className="text-left">
+                      <div className="leading-tight">Download All PDF (A5)</div>
+                      <div className="text-[11px] font-semibold text-slate-900">
+                        1-Click Ready • {getFeeReceiptStudents().length} Receipts
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    onClick={handlePrintAllFeeReceipts}
+                    disabled={getFeeReceiptStudents().length === 0}
+                    className="inline-flex items-center justify-center gap-2 px-5 py-4 rounded-xl bg-white/15 hover:bg-white/25 border border-white/30 transition-all text-white font-bold text-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    <Printer className="w-5 h-5" />
+                    <span>Print All (A5)</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Filters Bar */}
+            <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
+              <div className="flex flex-col md:flex-row gap-4 items-start md:items-center justify-between mb-4">
+                <div className="relative w-full md:max-w-md">
+                  <input
+                    type="text"
+                    placeholder="Search student name or roll number..."
+                    value={feeReceiptSearch}
+                    onChange={(e) => setFeeReceiptSearch(e.target.value)}
+                    className="w-full pl-10 pr-4 py-2.5 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500 text-sm bg-slate-50/50"
+                  />
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+                </div>
+
+                <div className="flex items-center gap-2 text-xs font-bold text-slate-600">
+                  <span>Class:</span>
+                  <span className="bg-teal-50 text-teal-800 px-3 py-1 rounded-full border border-teal-200">
+                    {feeReceiptFilterClass === 'All' ? 'All Classes' : feeReceiptFilterClass} ({getFeeReceiptStudents().length})
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5 items-center pt-2 border-t border-slate-100">
+                <span className="text-xs font-bold text-slate-600 mr-2">Filter Class:</span>
+                {['All', ...CLASS_LIST].map((cls) => {
+                  const count = (data || []).filter(s => cls === 'All' ? true : isClassMatch(s.class, cls)).length;
+                  return (
+                    <button
+                      key={cls}
+                      onClick={() => setFeeReceiptFilterClass(cls)}
+                      className={`px-3 py-1 rounded-full text-xs font-bold transition-all cursor-pointer ${
+                        feeReceiptFilterClass === cls
+                          ? 'bg-teal-600 text-white shadow-xs'
+                          : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200'
+                      }`}
+                    >
+                      {cls === 'All' ? 'All Classes' : cls} <span className="opacity-75 font-normal">({count})</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Students Fee Receipts Table */}
+            <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+              <div className="px-6 py-4 border-b border-slate-100 flex justify-between items-center bg-slate-50/50">
+                <h3 className="font-bold text-slate-800 text-sm flex items-center">
+                  <Receipt className="w-4 h-4 mr-2 text-teal-600" />
+                  Students Fee Receipts ({getFeeReceiptStudents().length})
+                </h3>
+                <div className="flex items-center gap-3">
+                  <button
+                    onClick={handleDownloadAllFeeReceiptsPdf}
+                    disabled={getFeeReceiptStudents().length === 0 || !!pdfProgress}
+                    className="inline-flex items-center text-xs font-bold text-teal-700 hover:text-teal-900 hover:underline cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <Download className="w-3.5 h-3.5 mr-1" /> Download All PDF ({getFeeReceiptStudents().length})
+                  </button>
+                  <button
+                    onClick={handlePrintAllFeeReceipts}
+                    disabled={getFeeReceiptStudents().length === 0}
+                    className="inline-flex items-center text-xs font-bold text-blue-600 hover:text-blue-800 hover:underline cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <Printer className="w-3.5 h-3.5 mr-1" /> Print All
+                  </button>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="min-w-full divide-y divide-slate-200">
+                  <thead className="bg-slate-50">
+                    <tr>
+                      <th className="px-6 py-3 text-left text-xs font-bold text-slate-500 uppercase tracking-wider">Student</th>
+                      <th className="px-6 py-3 text-left text-xs font-bold text-slate-500 uppercase tracking-wider">Class &amp; Roll</th>
+                      <th className="px-6 py-3 text-left text-xs font-bold text-slate-500 uppercase tracking-wider">Latest Receipt</th>
+                      <th className="px-6 py-3 text-left text-xs font-bold text-slate-500 uppercase tracking-wider">Fee Summary</th>
+                      <th className="px-6 py-3 text-right text-xs font-bold text-slate-500 uppercase tracking-wider">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="bg-white divide-y divide-slate-100">
+                    {getFeeReceiptStudents().map((student) => {
+                      const savedRc = student.feeReceipt;
+                      const receiptCount = Array.isArray(student.feeReceipts) ? student.feeReceipts.length : 0;
+                      const hasSavedFee = savedRc && (savedRc.paidAmount || savedRc.totalAmount || savedRc.receiptNo);
+
+                      return (
+                        <tr key={student._id} className="hover:bg-slate-50 transition-colors">
+                          <td className="px-6 py-4 whitespace-nowrap">
+                            <div className="flex items-center">
+                              <div className="h-10 w-10 flex-shrink-0 rounded-full bg-slate-100 border border-slate-200 flex items-center justify-center overflow-hidden mr-3">
+                                {student.photo ? (
+                                  <img src={assetUrl(student.photo)} alt="" className="h-full w-full object-cover" crossOrigin="anonymous" />
+                                ) : (
+                                  <span className="font-bold text-slate-500 text-xs">{student.name?.charAt(0) || 'S'}</span>
+                                )}
+                              </div>
+                              <div>
+                                <div className="text-sm font-bold text-slate-900">{student.name}</div>
+                                <div className="text-xs text-slate-500">Mob: {student.phone || '--'}</div>
+                              </div>
+                            </div>
+                          </td>
+
+                          <td className="px-6 py-4 whitespace-nowrap">
+                            <div className="text-sm font-bold text-slate-900">{normalizeClassName(student.class)}</div>
+                            <div className="text-xs font-mono text-slate-500 font-semibold">{student.rollNumber}</div>
+                          </td>
+
+                          <td className="px-6 py-4 whitespace-nowrap">
+                            {hasSavedFee ? (
+                              <div>
+                                <div className="text-xs font-bold text-slate-800">
+                                  No: {savedRc.receiptNo || '--'} • {savedRc.currentMonth || 'Fee'}
+                                </div>
+                                <div className="text-[11px] text-teal-700 font-medium">
+                                  Date: {savedRc.date || '--'} ({receiptCount} saved)
+                                </div>
+                              </div>
+                            ) : (
+                              <span className="text-xs text-slate-400 italic">Auto-populated (Ready)</span>
+                            )}
+                          </td>
+
+                          <td className="px-6 py-4 whitespace-nowrap">
+                            {hasSavedFee ? (
+                              <div>
+                                <div className="text-xs font-bold text-emerald-700">Paid: {savedRc.paidAmount || savedRc.totalAmount || '--'}/-</div>
+                                <div className="text-[11px] text-slate-600">Dues: {savedRc.duesAmount || 'Nil'}</div>
+                              </div>
+                            ) : (
+                              <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                                Click Edit to Fill
+                              </span>
+                            )}
+                          </td>
+
+                          <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
+                            <button
+                              onClick={() => openFeeReceiptEditor(student)}
+                              className="text-teal-700 hover:text-teal-900 bg-teal-50 hover:bg-teal-100 px-3 py-1.5 rounded-lg text-xs font-bold mr-2 transition-colors inline-flex items-center cursor-pointer"
+                              title="Edit / Issue Fee Receipt"
+                            >
+                              <Edit2 className="w-3.5 h-3.5 mr-1" /> Edit / Issue
+                            </button>
+                            <button
+                              onClick={() => openFeeReceiptPreview(student)}
+                              className="text-blue-600 hover:text-blue-900 bg-blue-50 hover:bg-blue-100 px-3 py-1.5 rounded-lg text-xs font-bold mr-2 transition-colors inline-flex items-center cursor-pointer"
+                              title="Preview A5 Fee Receipt"
+                            >
+                              <Eye className="w-3.5 h-3.5 mr-1" /> Preview
+                            </button>
+                            <button
+                              onClick={() => handleDownloadSingleFeeReceiptPdf(student)}
+                              className="text-emerald-700 hover:text-emerald-900 bg-emerald-50 hover:bg-emerald-100 px-3 py-1.5 rounded-lg text-xs font-bold mr-2 transition-colors inline-flex items-center cursor-pointer"
+                              title="Download A5 PDF"
+                            >
+                              <Download className="w-3.5 h-3.5 mr-1" /> PDF
+                            </button>
+                            <button
+                              onClick={() => handlePrintSingleFeeReceipt(student)}
+                              className="text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors inline-flex items-center cursor-pointer"
+                              title="Print A5 Fee Receipt"
+                            >
+                              <Printer className="w-3.5 h-3.5 mr-1" /> Print
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+
+                    {getFeeReceiptStudents().length === 0 && (
+                      <tr>
+                        <td colSpan="5" className="px-6 py-12 text-center text-slate-500">
+                          No students found for this class filter or search query.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Off-screen Staging Container for Print / PDF Download */}
@@ -2259,6 +2697,245 @@ const AdminDashboard = () => {
                   className="inline-flex items-center px-4 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white font-bold text-sm shadow-sm transition-colors cursor-pointer"
                 >
                   <Printer className="w-4 h-4 mr-2" /> Print
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Off-screen Staging Container for Batch Fee Receipts A5 Print / PDF Download */}
+      {(activeTab === 'feereceipts' || activeTab === 'students') && (
+        <div
+          ref={batchFeeReceiptRef}
+          id="fee-receipts-batch-container"
+          style={{
+            position: 'fixed',
+            left: '-12000px',
+            top: 0,
+            width: '620px',
+            zIndex: -9999,
+            pointerEvents: 'none'
+          }}
+        >
+          {getFeeReceiptStudents().map((student) => (
+            <div
+              key={student._id}
+              className="fee-receipt-page-wrapper mb-8"
+              id={`fee-receipt-wrapper-${student._id}`}
+              data-student-name={student.name}
+            >
+              <FeeReceipt
+                id={`fee-receipt-staging-${student._id}`}
+                student={student}
+                receiptData={getDefaultFeeReceipt(student)}
+                isEditable={false}
+                showAuthSignature={feeReceiptShowSig}
+              />
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Fee Receipt Live Interactive Editor Modal */}
+      {editingFeeReceiptStudent && feeReceiptDraft && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-4xl w-full overflow-hidden flex flex-col max-h-[96vh] my-auto">
+            <div className="flex justify-between items-center px-6 py-4 border-b border-slate-200 bg-slate-50">
+              <div>
+                <div className="flex items-center gap-2">
+                  <h3 className="text-lg font-bold text-slate-800">Edit / Issue Fee Receipt</h3>
+                  <span className="bg-teal-100 text-teal-900 border border-teal-300 text-[10px] font-extrabold px-2.5 py-0.5 rounded-full uppercase tracking-wider">
+                    A5 Receipt Size (148×210mm)
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {editingFeeReceiptStudent.name} • Class: {normalizeClassName(editingFeeReceiptStudent.class)} • Roll: {editingFeeReceiptStudent.rollNumber}
+                </p>
+              </div>
+              <button
+                onClick={closeFeeReceiptEditor}
+                className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-200 transition-colors cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Quick Helper Bar: Saved Receipts + Digital Signature Toggle */}
+            <div className="bg-teal-50 border-b border-teal-100 px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-teal-950">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-bold">Receipt Record:</span>
+                {Array.isArray(editingFeeReceiptStudent.feeReceipts) && editingFeeReceiptStudent.feeReceipts.length > 0 && (
+                  <select
+                    value={feeReceiptDraft._id || ''}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (!val) {
+                        setFeeReceiptDraft(getDefaultFeeReceipt(editingFeeReceiptStudent, {}));
+                      } else {
+                        const found = editingFeeReceiptStudent.feeReceipts.find((r) => String(r._id) === val);
+                        if (found) setFeeReceiptDraft(getDefaultFeeReceipt(editingFeeReceiptStudent, found));
+                      }
+                    }}
+                    className="px-2.5 py-1 bg-white border border-teal-300 rounded-md font-bold text-xs text-teal-950"
+                  >
+                    {editingFeeReceiptStudent.feeReceipts.map((r, i) => (
+                      <option key={r._id || i} value={r._id || ''}>
+                        No: {r.receiptNo || `#${i + 1}`} — {r.currentMonth || 'Fee'} ({r.paidAmount ? `${r.paidAmount}/-` : 'Draft'})
+                      </option>
+                    ))}
+                    <option value="">+ New Blank Receipt (Auto-Fetched)</option>
+                  </select>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setFeeReceiptDraft(getDefaultFeeReceipt(editingFeeReceiptStudent, {}))}
+                  className="px-2.5 py-1 bg-white hover:bg-teal-100 border border-teal-300 rounded-md font-bold text-teal-800 cursor-pointer"
+                >
+                  + New Receipt
+                </button>
+              </div>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold">
+                <input
+                  type="checkbox"
+                  checked={feeReceiptShowSig}
+                  onChange={(e) => setFeeReceiptShowSig(e.target.checked)}
+                  className="rounded border-teal-400 text-teal-600"
+                />
+                <span>Include Digital Auth. Signature</span>
+              </label>
+            </div>
+
+            {feeReceiptError && (
+              <div className="bg-red-50 border-b border-red-200 px-6 py-2.5 text-xs font-bold text-red-700 flex items-center justify-between">
+                <span>Save Error: {feeReceiptError}</span>
+                <button onClick={() => setFeeReceiptError('')} className="text-red-500 hover:text-red-800 ml-4">Dismiss</button>
+              </div>
+            )}
+
+            <div className="p-4 sm:p-6 overflow-y-auto flex-1 bg-slate-100 flex justify-center">
+              <FeeReceipt
+                student={editingFeeReceiptStudent}
+                receiptData={feeReceiptDraft}
+                isEditable={true}
+                onChange={setFeeReceiptDraft}
+                showAuthSignature={feeReceiptShowSig}
+                id="fee-receipt-editor-card"
+              />
+            </div>
+
+            <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex flex-wrap justify-between items-center gap-3">
+              <button
+                type="button"
+                onClick={closeFeeReceiptEditor}
+                className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 font-bold hover:bg-slate-100 transition-colors text-sm cursor-pointer"
+              >
+                Cancel
+              </button>
+              <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+                <button
+                  type="button"
+                  onClick={() => handleDownloadSingleFeeReceiptPdf(editingFeeReceiptStudent)}
+                  className="inline-flex items-center px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm shadow-sm transition-colors cursor-pointer"
+                >
+                  <Download className="w-4 h-4 mr-2" /> Download PDF (A5)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handlePrintSingleFeeReceipt(editingFeeReceiptStudent)}
+                  className="inline-flex items-center px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-900 text-white font-bold text-sm shadow-sm transition-colors cursor-pointer"
+                >
+                  <Printer className="w-4 h-4 mr-2" /> Print (A5)
+                </button>
+                <button
+                  type="button"
+                  disabled={isSavingFeeReceipt}
+                  onClick={saveFeeReceipt}
+                  className="inline-flex items-center px-6 py-2 rounded-lg bg-teal-600 hover:bg-teal-700 text-white font-bold text-sm shadow-md transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {isSavingFeeReceipt ? (
+                    <>Saving Fee Receipt...</>
+                  ) : (
+                    <>
+                      <Save className="w-4 h-4 mr-2" /> Save Fee Receipt
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Fee Receipt Preview Modal */}
+      {previewFeeReceiptStudent && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-3xl w-full overflow-hidden flex flex-col max-h-[96vh] my-auto">
+            <div className="flex justify-between items-center px-6 py-4 border-b border-slate-200 bg-slate-50">
+              <div>
+                <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2">
+                  <Receipt className="w-5 h-5 text-teal-600" />
+                  Fee Receipt Preview (A5 Size)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {previewFeeReceiptStudent.name} • Class: {normalizeClassName(previewFeeReceiptStudent.class)} • Roll: {previewFeeReceiptStudent.rollNumber}
+                </p>
+              </div>
+              <button
+                onClick={() => {
+                  setPreviewFeeReceiptStudent(null);
+                  setPreviewFeeReceiptData(null);
+                }}
+                className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-200 transition-colors cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-6 overflow-y-auto flex-1 bg-slate-100 flex justify-center">
+              <FeeReceipt
+                student={previewFeeReceiptStudent}
+                receiptData={previewFeeReceiptData || getDefaultFeeReceipt(previewFeeReceiptStudent)}
+                isEditable={false}
+                showAuthSignature={feeReceiptShowSig}
+                id="fee-receipt-preview-modal-card"
+              />
+            </div>
+
+            <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex flex-wrap justify-between items-center gap-3">
+              <button
+                onClick={() => {
+                  setPreviewFeeReceiptStudent(null);
+                  setPreviewFeeReceiptData(null);
+                }}
+                className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 font-bold hover:bg-slate-100 transition-colors text-sm cursor-pointer"
+              >
+                Close
+              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  onClick={() => {
+                    const st = previewFeeReceiptStudent;
+                    const rc = previewFeeReceiptData;
+                    setPreviewFeeReceiptStudent(null);
+                    setPreviewFeeReceiptData(null);
+                    openFeeReceiptEditor(st, rc);
+                  }}
+                  className="inline-flex items-center px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-700 text-white font-bold text-sm shadow-sm transition-colors cursor-pointer"
+                >
+                  <Edit2 className="w-4 h-4 mr-2" /> Edit Fee Receipt
+                </button>
+                <button
+                  onClick={() => handleDownloadSingleFeeReceiptPdf(previewFeeReceiptStudent)}
+                  className="inline-flex items-center px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-md transition-colors cursor-pointer"
+                >
+                  <Download className="w-4 h-4 mr-2" /> Download PDF (A5)
+                </button>
+                <button
+                  onClick={() => handlePrintSingleFeeReceipt(previewFeeReceiptStudent)}
+                  className="inline-flex items-center px-4 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white font-bold text-sm shadow-sm transition-colors cursor-pointer"
+                >
+                  <Printer className="w-4 h-4 mr-2" /> Print (A5)
                 </button>
               </div>
             </div>

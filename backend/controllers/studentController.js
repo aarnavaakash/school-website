@@ -389,6 +389,76 @@ exports.updateStudent = async (req, res) => {
       updateFields.reportCard = newRc;
     }
 
+    // Handle Fee Receipt save (attach / update student's fee receipt)
+    let feeReceiptPayload = req.body.feeReceipt;
+    if (typeof feeReceiptPayload === 'string') {
+      if (feeReceiptPayload === '[object Object]') {
+        feeReceiptPayload = null;
+      } else {
+        try {
+          feeReceiptPayload = JSON.parse(feeReceiptPayload);
+        } catch (e) {
+          feeReceiptPayload = null;
+        }
+      }
+    }
+
+    if (feeReceiptPayload && typeof feeReceiptPayload === 'object' && !Array.isArray(feeReceiptPayload)) {
+      const sanitizedItems = (Array.isArray(feeReceiptPayload.items) ? feeReceiptPayload.items : [])
+        .filter((it) => it && it.label !== undefined)
+        .map((it) => ({
+          label: String(it.label || ''),
+          amount: it.amount !== undefined && it.amount !== null ? it.amount : '',
+          paise: it.paise !== undefined && it.paise !== null ? it.paise : ''
+        }));
+
+      const cleanReceipt = {
+        receiptNo: String(feeReceiptPayload.receiptNo || '').trim(),
+        date: String(feeReceiptPayload.date || '').trim(),
+        studentName: String(feeReceiptPayload.studentName || student.name || '').trim(),
+        admNo: String(feeReceiptPayload.admNo || student.admissionNo || (student.rollNumber ? `HNP-${student.rollNumber}` : '')).trim(),
+        className: String(feeReceiptPayload.className || normalizeClassName(student.class) || '').trim(),
+        sec: String(feeReceiptPayload.sec || '').trim(),
+        rollNo: String(feeReceiptPayload.rollNo || student.rollNumber || '').trim(),
+        currentMonth: String(feeReceiptPayload.currentMonth || '').trim(),
+        headerPaidAmount: feeReceiptPayload.headerPaidAmount !== undefined && feeReceiptPayload.headerPaidAmount !== null ? feeReceiptPayload.headerPaidAmount : '',
+        items: sanitizedItems,
+        totalAmount: feeReceiptPayload.totalAmount !== undefined && feeReceiptPayload.totalAmount !== null ? feeReceiptPayload.totalAmount : '',
+        discountAmount: feeReceiptPayload.discountAmount !== undefined && feeReceiptPayload.discountAmount !== null ? feeReceiptPayload.discountAmount : '',
+        netTotalAmount: feeReceiptPayload.netTotalAmount !== undefined && feeReceiptPayload.netTotalAmount !== null ? feeReceiptPayload.netTotalAmount : '',
+        paidAmount: feeReceiptPayload.paidAmount !== undefined && feeReceiptPayload.paidAmount !== null ? feeReceiptPayload.paidAmount : '',
+        duesAmount: feeReceiptPayload.duesAmount !== undefined && feeReceiptPayload.duesAmount !== null ? feeReceiptPayload.duesAmount : '',
+        mobile: String(feeReceiptPayload.mobile !== undefined ? feeReceiptPayload.mobile : (student.phone || '')).trim(),
+        noteText: String(feeReceiptPayload.noteText || 'Note:- Fee Should be Deposited\nUp to 5th day of each Month\nother Wise Late Fine will Charge.'),
+        updatedAt: new Date()
+      };
+
+      const existingReceipts = toPlainArray(student.feeReceipts);
+      let matchIdx = -1;
+      if (feeReceiptPayload._id) {
+        matchIdx = existingReceipts.findIndex((r) => r._id && String(r._id) === String(feeReceiptPayload._id));
+      } else if (cleanReceipt.receiptNo) {
+        matchIdx = existingReceipts.findIndex((r) => r.receiptNo && String(r.receiptNo).trim() === cleanReceipt.receiptNo);
+      }
+
+      if (matchIdx >= 0) {
+        existingReceipts[matchIdx] = { ...existingReceipts[matchIdx], ...cleanReceipt };
+      } else {
+        existingReceipts.push(cleanReceipt);
+      }
+
+      updateFields.feeReceipt = cleanReceipt;
+      updateFields.feeReceipts = existingReceipts;
+    }
+
+    if (req.body.deleteFeeReceiptId) {
+      const existingReceipts = toPlainArray(student.feeReceipts).filter(
+        (r) => String(r._id) !== String(req.body.deleteFeeReceiptId)
+      );
+      updateFields.feeReceipts = existingReceipts;
+      updateFields.feeReceipt = existingReceipts.length > 0 ? existingReceipts[existingReceipts.length - 1] : null;
+    }
+
     const updatedStudent = await Student.findByIdAndUpdate(
       req.params.id,
       { $set: updateFields },

@@ -315,14 +315,19 @@ const renderViaForeignObject = async (cardElement, cloneEl, scale = 2) => {
   ctx.scale(scale, scale);
   ctx.drawImage(img, 0, 0, width, height);
 
-  // Verify the canvas isn't blank (WebKit/Safari sometimes fails silently on foreignObject)
-  const sample = ctx.getImageData(Math.floor(canvas.width * 0.25), Math.floor(canvas.height * 0.08), 20, 20).data;
+  // Verify the canvas isn't blank (sample across header & body bands so white margins never false-trigger fallback)
   let hasNonWhitePixel = false;
-  for (let i = 0; i < sample.length; i += 4) {
-    if (sample[i] < 245 || sample[i + 1] < 245 || sample[i + 2] < 245) {
-      hasNonWhitePixel = true;
-      break;
+  const sampleBands = [0.06, 0.14, 0.35, 0.55];
+  for (const fracY of sampleBands) {
+    const sy = Math.min(canvas.height - 1, Math.max(0, Math.floor(canvas.height * fracY)));
+    const rowData = ctx.getImageData(0, sy, canvas.width, 1).data;
+    for (let i = 0; i < rowData.length; i += 16) {
+      if (rowData[i] < 245 || rowData[i + 1] < 245 || rowData[i + 2] < 245) {
+        hasNonWhitePixel = true;
+        break;
+      }
     }
+    if (hasNonWhitePixel) break;
   }
   if (!hasNonWhitePixel) {
     throw new Error('SVG foreignObject produced blank canvas');
@@ -411,16 +416,16 @@ const renderCardToCanvas = async (cardElement, scale = 2) => {
 };
 
 /**
- * Add a rendered canvas onto a jsPDF page fitted to A4 portrait
+ * Add a rendered canvas onto a jsPDF page fitted to A4 or A5 portrait
  */
-const addCanvasToPdf = (pdf, canvas, isFirstPage) => {
+const addCanvasToPdf = (pdf, canvas, isFirstPage, format = 'a4') => {
   if (!isFirstPage) {
-    pdf.addPage('a4', 'portrait');
+    pdf.addPage(format, 'portrait');
   }
-  const pageWidth = 210;
-  const pageHeight = 297;
-  const maxWidth = 200;
-  const maxHeight = 289;
+  const pageWidth = format === 'a5' ? 148 : 210;
+  const pageHeight = format === 'a5' ? 210 : 297;
+  const maxWidth = format === 'a5' ? 142 : 200;
+  const maxHeight = format === 'a5' ? 204 : 289;
 
   const aspectRatio = canvas.height / canvas.width;
   let targetWidth = maxWidth;
@@ -447,14 +452,15 @@ const triggerPdfDownload = (pdf, filename) => {
 };
 
 /**
- * Download a single Admit Card or Report Card directly as a PDF file (1 click)
+ * Download a single Admit Card, Report Card, or Fee Receipt (auto A5 for Fee Receipt, A4 otherwise)
  */
-export const downloadSingleCardPdf = async ({ cardElement, filename = 'Document.pdf' }) => {
+export const downloadSingleCardPdf = async ({ cardElement, filename = 'Document.pdf', format }) => {
   if (!cardElement) throw new Error('Card element is required for PDF generation');
 
+  const resolvedFormat = format || (cardElement.classList?.contains('fee-receipt-element') || cardElement.id?.includes('fee-receipt') ? 'a5' : 'a4');
   const canvas = await renderCardToCanvas(cardElement, 2);
-  const pdf = new jsPDF('p', 'mm', 'a4');
-  addCanvasToPdf(pdf, canvas, true);
+  const pdf = new jsPDF('p', 'mm', resolvedFormat);
+  addCanvasToPdf(pdf, canvas, true, resolvedFormat);
   triggerPdfDownload(pdf, filename);
   return true;
 };
@@ -465,11 +471,12 @@ export const downloadSingleCardPdf = async ({ cardElement, filename = 'Document.
 export const downloadSingleAdmitCardPdf = downloadSingleCardPdf;
 
 /**
- * Download multiple Admit Cards or Report Cards in one combined multi-page PDF (1 click)
+ * Download multiple Admit Cards, Report Cards, or Fee Receipts in one combined PDF (1 click)
  */
 export const downloadBatchCardsPdf = async ({
   cardElements = [],
   filename = 'All_Cards.pdf',
+  format,
   onProgress = () => {},
   abortController = { aborted: false }
 }) => {
@@ -477,7 +484,9 @@ export const downloadBatchCardsPdf = async ({
     throw new Error('No cards found to generate PDF');
   }
 
-  const pdf = new jsPDF('p', 'mm', 'a4');
+  const firstEl = cardElements[0];
+  const resolvedFormat = format || (firstEl?.classList?.contains('fee-receipt-element') || firstEl?.id?.includes('fee-receipt') ? 'a5' : 'a4');
+  const pdf = new jsPDF('p', 'mm', resolvedFormat);
   const total = cardElements.length;
   const scale = total > 15 ? 1.5 : 2;
 
@@ -500,7 +509,7 @@ export const downloadBatchCardsPdf = async ({
     await new Promise((resolve) => setTimeout(resolve, 15));
 
     const canvas = await renderCardToCanvas(card, scale);
-    addCanvasToPdf(pdf, canvas, i === 0);
+    addCanvasToPdf(pdf, canvas, i === 0, resolvedFormat);
 
     onProgress({
       current: i + 1,

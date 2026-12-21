@@ -2,11 +2,12 @@ import { useState, useEffect } from 'react';
 import axios from '../../api/axios';
 import { assetUrl } from '../../config/api';
 import { motion } from 'framer-motion';
-import { User, Book, ClipboardList, LogOut, X, FileText, Download, Printer, Award } from 'lucide-react';
+import { User, Book, ClipboardList, LogOut, X, FileText, Download, Printer, Award, Receipt } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { printElement } from '../../utils/printHelper';
 import { downloadSingleCardPdf } from '../../utils/admitCardPdf';
 import ReportCard, { getAllStudentReportCards, getDefaultReportCard } from '../../components/ReportCard';
+import FeeReceipt, { getDefaultFeeReceipt } from '../../components/FeeReceipt';
 
 const StudentDashboard = () => {
   const [profile, setProfile] = useState(null);
@@ -16,6 +17,8 @@ const StudentDashboard = () => {
   const [admitCardModalOpen, setAdmitCardModalOpen] = useState(false);
   const [reportCardModalOpen, setReportCardModalOpen] = useState(false);
   const [selectedReportCard, setSelectedReportCard] = useState(null);
+  const [feeReceiptModalOpen, setFeeReceiptModalOpen] = useState(false);
+  const [selectedFeeReceipt, setSelectedFeeReceipt] = useState(null);
   const [examRoutine, setExamRoutine] = useState(null);
   const navigate = useNavigate();
 
@@ -115,6 +118,33 @@ const StudentDashboard = () => {
     setTimeout(() => {
       handleDownloadReportCardPdf(rc);
     }, 600);
+  };
+
+  const handleDownloadFeeReceiptPdf = async (targetFr) => {
+    const cardEl = document.getElementById('student-view-fee-receipt');
+    if (!cardEl) return;
+    const currentFr = targetFr || selectedFeeReceipt;
+    const safeName = (profile?.name || 'Student').replace(/\s+/g, '_');
+    const safeMonth = (currentFr?.currentMonth || 'Receipt').replace(/\s+/g, '_');
+    try {
+      await downloadSingleCardPdf({
+        cardElement: cardEl,
+        filename: `Fee_Receipt_${safeMonth}_${profile?.rollNumber || ''}_${safeName}.pdf`,
+        format: 'a5'
+      });
+    } catch (err) {
+      console.error('Fee receipt PDF error:', err);
+      printElement(cardEl, `Fee_Receipt_${safeMonth}_${safeName}`);
+    }
+  };
+
+  const handlePrintFeeReceipt = async (targetFr) => {
+    const cardEl = document.getElementById('student-view-fee-receipt');
+    if (!cardEl) return;
+    const currentFr = targetFr || selectedFeeReceipt;
+    const safeName = (profile?.name || 'Student').replace(/\s+/g, '_');
+    const safeMonth = (currentFr?.currentMonth || 'Receipt').replace(/\s+/g, '_');
+    await printElement(cardEl, `Fee_Receipt_${safeMonth}_${safeName}`);
   };
 
   const handleLogout = () => {
@@ -324,6 +354,62 @@ const StudentDashboard = () => {
                  })}
                </div>
              </motion.div>
+
+             {/* Official Fee Receipts Section */}
+             {((Array.isArray(profile.feeReceipts) && profile.feeReceipts.length > 0) || profile.feeReceipt) && (
+               <motion.div
+                 initial={{ opacity: 0, y: 20 }}
+                 animate={{ opacity: 1, y: 0 }}
+                 transition={{ delay: 0.29 }}
+                 className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200"
+               >
+                 <div className="flex items-center justify-between pb-4 border-b border-slate-100 mb-4">
+                   <div className="flex items-center gap-2">
+                     <Receipt className="w-5 h-5 text-teal-600" />
+                     <div>
+                       <h3 className="text-lg font-bold text-slate-800">Official Fee Receipts</h3>
+                       <p className="text-xs text-slate-500">View or download your A5 fee receipts issued by school office.</p>
+                     </div>
+                   </div>
+                 </div>
+                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                   {(Array.isArray(profile.feeReceipts) && profile.feeReceipts.length > 0 ? [...profile.feeReceipts].reverse() : [profile.feeReceipt]).map((fr, idx) => (
+                     <div
+                       key={fr._id || idx}
+                       onClick={() => {
+                         setSelectedFeeReceipt(getDefaultFeeReceipt(profile, fr));
+                         setFeeReceiptModalOpen(true);
+                       }}
+                       className="border border-slate-200 hover:border-teal-400 rounded-xl p-4 cursor-pointer bg-slate-50/50 hover:shadow-md transition-all flex items-center justify-between"
+                     >
+                       <div>
+                         <div className="text-xs font-bold text-teal-700 uppercase">
+                           No: {fr.receiptNo || '--'} • {fr.date || '--'}
+                         </div>
+                         <div className="font-extrabold text-slate-800 text-base">
+                           {fr.currentMonth || 'Monthly Fee'} Receipt
+                         </div>
+                         <div className="text-xs text-slate-600 mt-0.5">
+                           Paid: <span className="font-bold text-emerald-700">{fr.paidAmount || fr.totalAmount || '0'}/-</span> • Dues: {fr.duesAmount || 'Nil'}
+                         </div>
+                       </div>
+                       <button
+                         onClick={(e) => {
+                           e.stopPropagation();
+                           const normalizedFr = getDefaultFeeReceipt(profile, fr);
+                           setSelectedFeeReceipt(normalizedFr);
+                           setFeeReceiptModalOpen(true);
+                           setTimeout(() => handleDownloadFeeReceiptPdf(normalizedFr), 600);
+                         }}
+                         className="inline-flex items-center px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold cursor-pointer"
+                       >
+                         <Download className="w-3.5 h-3.5 mr-1" /> PDF
+                       </button>
+                     </div>
+                   ))}
+                 </div>
+               </motion.div>
+             )}
 
              <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.3 }} className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
                 <h3 className="text-xl font-bold text-slate-800 mb-4">Recent Notices</h3>
@@ -754,6 +840,63 @@ const StudentDashboard = () => {
                   className="bg-slate-800 text-white px-5 py-2.5 rounded-lg hover:bg-slate-900 font-bold flex items-center transition-colors shadow-sm text-sm cursor-pointer"
                 >
                   <Printer className="w-4 h-4 mr-2" /> Print
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Official Fee Receipt Modal */}
+      {feeReceiptModalOpen && profile && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-3xl w-full overflow-hidden flex flex-col max-h-[96vh] my-auto">
+            <div className="flex justify-between items-center px-6 py-4 border-b border-slate-200 bg-slate-50">
+              <div>
+                <h3 className="text-xl font-bold text-slate-800 flex items-center gap-2">
+                  <Receipt className="w-5 h-5 text-teal-600" />
+                  Official Fee Receipt (A5)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {profile.name} • Class: {profile.class} • Roll: {profile.rollNumber}
+                </p>
+              </div>
+              <button
+                onClick={() => setFeeReceiptModalOpen(false)}
+                className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-200 transition-colors cursor-pointer"
+              >
+                <X className="w-6 h-6" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-6 overflow-y-auto flex-1 bg-slate-100 flex justify-center">
+              <FeeReceipt
+                student={profile}
+                receiptData={selectedFeeReceipt || getDefaultFeeReceipt(profile)}
+                isEditable={false}
+                id="student-view-fee-receipt"
+              />
+            </div>
+
+            <div className="bg-slate-50 px-6 py-4 border-t border-slate-200 flex flex-wrap justify-between items-center gap-3 no-print">
+              <button
+                onClick={() => setFeeReceiptModalOpen(false)}
+                className="px-5 py-2.5 rounded-lg border border-slate-300 font-bold text-slate-700 hover:bg-slate-100 transition-colors text-sm cursor-pointer"
+              >
+                Close
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => handleDownloadFeeReceiptPdf(selectedFeeReceipt)}
+                  className="bg-emerald-600 text-white px-5 py-2.5 rounded-lg hover:bg-emerald-700 font-bold flex items-center transition-colors shadow-md text-sm cursor-pointer"
+                >
+                  <Download className="w-4 h-4 mr-2" /> Download PDF (A5)
+                </button>
+                <button
+                  onClick={() => handlePrintFeeReceipt(selectedFeeReceipt)}
+                  className="bg-slate-800 text-white px-5 py-2.5 rounded-lg hover:bg-slate-900 font-bold flex items-center transition-colors shadow-sm text-sm cursor-pointer"
+                >
+                  <Printer className="w-4 h-4 mr-2" /> Print (A5)
                 </button>
               </div>
             </div>

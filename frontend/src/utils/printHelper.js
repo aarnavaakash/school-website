@@ -36,11 +36,18 @@ export const printElement = (element, documentTitle = 'Document') => {
         stylesHtml += el.outerHTML;
       });
 
-      // 3. Inject A4 page and print-specific layout rules (height: auto & overflow: visible so batch multi-page never clips!)
+      // 3. Detect if this is an A5 Fee Receipt or A4 Admit/Report Card
+      const isFeeReceiptDoc =
+        element.classList?.contains('fee-receipt-element') ||
+        element.classList?.contains('fee-receipt-page-wrapper') ||
+        element.id?.includes('fee-receipt') ||
+        (element.querySelector && (element.querySelector('.fee-receipt-element') !== null || element.querySelector('.fee-receipt-page-wrapper') !== null));
+
+      // Inject exact A5 or A4 page and print-specific layout rules
       stylesHtml += `
         <style>
           @page {
-            size: A4 portrait;
+            size: ${isFeeReceiptDoc ? 'A5 portrait' : 'A4 portrait'};
             margin: 0 !important;
           }
           * {
@@ -52,11 +59,43 @@ export const printElement = (element, documentTitle = 'Document') => {
             margin: 0 !important;
             padding: 0 !important;
             background: #ffffff !important;
-            width: 210mm !important;
-            min-height: 297mm !important;
+            width: ${isFeeReceiptDoc ? '148mm' : '210mm'} !important;
+            min-height: ${isFeeReceiptDoc ? '210mm' : '297mm'} !important;
             height: auto !important;
             overflow: visible !important;
             font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+          }
+          .fee-receipt-page-wrapper {
+            page-break-after: always !important;
+            break-after: page !important;
+            page-break-inside: avoid !important;
+            break-inside: avoid !important;
+            display: flex !important;
+            flex-direction: column !important;
+            justify-content: center !important;
+            align-items: center !important;
+            width: 148mm !important;
+            min-height: 208mm !important;
+            box-sizing: border-box !important;
+            padding: 2mm !important;
+            margin: 0 auto !important;
+            background: #ffffff !important;
+          }
+          .fee-receipt-page-wrapper:last-child {
+            page-break-after: auto !important;
+            break-after: auto !important;
+          }
+          .fee-receipt-element,
+          #printable-fee-receipt,
+          #fee-receipt-editor-card,
+          #fee-receipt-preview-modal-card {
+            width: 144mm !important;
+            max-width: 144mm !important;
+            min-height: 202mm !important;
+            box-sizing: border-box !important;
+            page-break-inside: avoid !important;
+            break-inside: avoid !important;
+            margin: 0 auto !important;
           }
           .admit-card-page-wrapper {
             page-break-after: always !important;
@@ -239,15 +278,18 @@ export const printElement = (element, documentTitle = 'Document') => {
 
       // Determine content HTML (batch container vs single card)
       let contentHtml = '';
-      if (element.classList && (element.classList.contains('admit-card-page-wrapper') || element.classList.contains('report-card-page-wrapper'))) {
+      if (element.classList && (element.classList.contains('admit-card-page-wrapper') || element.classList.contains('report-card-page-wrapper') || element.classList.contains('fee-receipt-page-wrapper'))) {
         contentHtml = clone.outerHTML;
-      } else if (element.querySelector && (element.querySelector('.admit-card-page-wrapper') || element.querySelector('.report-card-page-wrapper'))) {
+      } else if (element.querySelector && (element.querySelector('.admit-card-page-wrapper') || element.querySelector('.report-card-page-wrapper') || element.querySelector('.fee-receipt-page-wrapper'))) {
         contentHtml = clone.innerHTML;
       } else {
         const isReportCard = element.classList?.contains('report-card-element') ||
                              element.id?.includes('report-card') ||
                              clone.querySelector('.report-card-element') !== null;
-        const wrapperClass = isReportCard ? 'report-card-page-wrapper' : 'admit-card-page-wrapper';
+        const isFeeReceipt = element.classList?.contains('fee-receipt-element') ||
+                             element.id?.includes('fee-receipt') ||
+                             clone.querySelector('.fee-receipt-element') !== null;
+        const wrapperClass = isFeeReceipt ? 'fee-receipt-page-wrapper' : (isReportCard ? 'report-card-page-wrapper' : 'admit-card-page-wrapper');
         contentHtml = `<div class="${wrapperClass}">${clone.outerHTML}</div>`;
       }
 

@@ -1,5 +1,32 @@
 const mongoose = require('mongoose');
 
+const feeReceiptItemSchema = new mongoose.Schema({
+  label: { type: String, required: true },
+  amount: { type: mongoose.Schema.Types.Mixed, default: '' },
+  paise: { type: mongoose.Schema.Types.Mixed, default: '' }
+}, { _id: false });
+
+const feeReceiptSchema = new mongoose.Schema({
+  receiptNo: { type: String, default: '' },
+  date: { type: String, default: '' },
+  studentName: { type: String, default: '' },
+  admNo: { type: String, default: '' },
+  className: { type: String, default: '' },
+  sec: { type: String, default: '' },
+  rollNo: { type: String, default: '' },
+  currentMonth: { type: String, default: '' },
+  headerPaidAmount: { type: mongoose.Schema.Types.Mixed, default: '' },
+  items: [feeReceiptItemSchema],
+  totalAmount: { type: mongoose.Schema.Types.Mixed, default: '' },
+  discountAmount: { type: mongoose.Schema.Types.Mixed, default: '' },
+  netTotalAmount: { type: mongoose.Schema.Types.Mixed, default: '' },
+  paidAmount: { type: mongoose.Schema.Types.Mixed, default: '' },
+  duesAmount: { type: mongoose.Schema.Types.Mixed, default: '' },
+  mobile: { type: String, default: '' },
+  noteText: { type: String, default: 'Note:- Fee Should be Deposited\nUp to 5th day of each Month\nother Wise Late Fine will Charge.' },
+  updatedAt: { type: Date, default: Date.now }
+});
+
 const studentSchema = new mongoose.Schema({
   name: { type: String, required: true },
   class: { type: String, required: true },
@@ -85,7 +112,9 @@ const studentSchema = new mongoose.Schema({
     }],
     result: { type: String, default: 'Pending' },
     date: { type: Date, default: Date.now }
-  }]
+  }],
+  feeReceipt: feeReceiptSchema,
+  feeReceipts: [feeReceiptSchema]
 }, { timestamps: true });
 
 module.exports = mongoose.model('Student', studentSchema);
