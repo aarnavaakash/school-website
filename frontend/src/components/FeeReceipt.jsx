@@ -206,16 +206,16 @@ const FeeReceipt = ({
           margin-bottom: 2px;
         }
         #${id} .receipt-logo-box {
-          width: 44px;
-          height: 44px;
-          border: 1.5px solid #1e293b;
-          background: #0f172a;
+          width: 48px;
+          height: 48px;
+          border-radius: 50%;
+          border: 1.8px solid #1e293b;
+          background: #ffffff;
           display: flex;
           align-items: center;
           justify-content: center;
           overflow: hidden;
           flex-shrink: 0;
-          padding: 1.5px;
         }
         #${id} .receipt-logo-img {
           width: 100%;
@@ -483,9 +483,8 @@ const FeeReceipt = ({
           At:- Amar chhatauni ,(Annapurna bakery ) Motihari ,East Champaran-845401
         </div>
 
-        {/* Mobile & Fee Receipt Pill */}
-        <div className="receipt-mob-badge-row">
-          <div className="receipt-school-mob">Mob.- 9234326276</div>
+        {/* Fee Receipt Pill */}
+        <div className="receipt-mob-badge-row" style={{ marginTop: '4px', marginBottom: '4px' }}>
           <div className="receipt-title-pill">Fee Receipt</div>
         </div>
 
@@ -707,35 +706,19 @@ const FeeReceipt = ({
 
         {/* Bottom Split Section */}
         <div className="receipt-bottom-row">
-          <div className="receipt-left-panel">
+          <div className="receipt-left-panel" style={{ justifyContent: 'center' }}>
             <div>
               {isEditable ? (
                 <textarea
-                  rows={3}
+                  rows={4}
                   className="receipt-input"
-                  style={{ fontSize: '7pt', resize: 'none', lineHeight: '1.3' }}
+                  style={{ fontSize: '7pt', resize: 'none', lineHeight: '1.35' }}
                   value={data.noteText}
                   onChange={(e) => handleFieldChange('noteText', e.target.value)}
                 />
               ) : (
                 <div className="receipt-note">{data.noteText}</div>
               )}
-            </div>
-
-            <div className="receipt-mob-line">
-              <span>Mob. :</span>
-              <span className="receipt-dotted-val">
-                {isEditable ? (
-                  <input
-                    type="text"
-                    className="receipt-input"
-                    value={data.mobile}
-                    onChange={(e) => handleFieldChange('mobile', e.target.value)}
-                  />
-                ) : (
-                  data.mobile || '\u00A0'
-                )}
-              </span>
             </div>
           </div>
 
